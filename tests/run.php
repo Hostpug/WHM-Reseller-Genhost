@@ -66,7 +66,7 @@ function submit(string $user, array $fields, array $query = [], ?string $token =
 }
 function flash(string $html): string
 {
-    return preg_match('/<div class="msg (ok|err)">(.*?)<\/div>/s', $html, $m) ? $m[1] . ': ' . html_entity_decode($m[2], ENT_QUOTES) : '(no message)';
+    return preg_match('/<div class="msg (ok|err)"[^>]*>.*?<span class="msg-t">(.*?)<\/span>/s', $html, $m) ? $m[1] . ': ' . html_entity_decode($m[2], ENT_QUOTES) : '(no message)';
 }
 function state(): array
 {
@@ -197,6 +197,14 @@ if (is_string($dump) && $dump !== '' && is_dir($dump)) {
     file_put_contents("$dump/alpha-dashboard.html", page('alpha1'));
     file_put_contents("$dump/create-master.html", page('alpha1', ['view' => 'create', 'tier' => 'master']));
     file_put_contents("$dump/settings.html", page('root', ['view' => 'settings']));
+    file_put_contents("$dump/create-root.html", page('root', ['view' => 'create', 'tier' => 'alpha']));
+    file_put_contents("$dump/edit.html", page('root', ['view' => 'edit', 'user' => 'alpha1']));
+    file_put_contents("$dump/remove.html", page('root', ['view' => 'remove', 'user' => 'alpha1']));
+    file_put_contents("$dump/suspend.html", page('root', ['view' => 'suspend', 'user' => 'alpha1']));
+    file_put_contents("$dump/tier.html", page('root', ['view' => 'tier', 'user' => 'alpha1', 'to' => 'master']));
+    file_put_contents("$dump/accounts.html", page('root', ['view' => 'accounts', 'user' => 'alpha1']));
+    file_put_contents("$dump/log.html", page('root', ['view' => 'log']));
+    file_put_contents("$dump/denied.html", page(''));
 }
 
 echo "\n$pass passed, $fail failed\n";
