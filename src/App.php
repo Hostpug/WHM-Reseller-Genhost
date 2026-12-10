@@ -43,10 +43,13 @@ final class App
             $audit = new Audit($store->dir(), $user, $ip);
             $csrf  = new Csrf(Csrf::loadSecret($store->dir()), $user, $session);
             $svc   = new Service($api, $store, $audit, $user, $isRoot, $tier);
+            // Every WHM reseller shows up as a WHM reseller without an extra step.
+            $svc->importUnmanaged(Snapshot::build($api, $state));
 
             $view   = $req->get('view', 'dashboard');
             $flash  = null;
             $refill = false;
+            $listTier = '';
             if ($req->method === 'POST') {
                 if (!$csrf->verify($req->post('csrf'))) {
                     $flash  = ['err', 'This form has expired. Reload the page and try again.'];
@@ -54,7 +57,10 @@ final class App
                 } else {
                     try {
                         $flash = ['ok', $svc->dispatch($req->post('action'), $req)];
-                        $view  = $req->post('action') === 'settings' ? 'settings' : 'dashboard';
+                        $view  = $req->post('action') === 'settings' ? 'settings' : 'list';
+                        // Back to the list the reseller is now in (or was in, after a removal).
+                        $after = (string)($store->load()['resellers'][$req->post('user')]['tier'] ?? $req->post('tier'));
+                        $listTier = in_array($after, Validate::TIERS, true) ? $after : '';
                     } catch (UserError $e) {
                         $flash  = ['err', $e->getMessage()];
                         $refill = true;
@@ -76,6 +82,7 @@ final class App
             $c->req     = $req;
             $c->refill  = $refill;
             $c->dataDir = $store->dir();
+            $c->listTier = $listTier;
             return View::render($view, $c);
         } catch (\Throwable $e) {
             error_log('[' . Config::APP_NAME . '] ' . get_class($e) . ': ' . $e->getMessage() . ' at ' . $e->getFile() . ':' . $e->getLine());

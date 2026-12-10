@@ -98,7 +98,11 @@ check('no WHM login is refused', strpos(page(''), 'Not logged in') !== false);
 check('bad REMOTE_USER is refused', strpos(page('../etc'), 'Not logged in') !== false);
 check('plain cPanel user gets no access', strpos(page('outsider'), 'Not available') !== false);
 check('root sees the dashboard', strpos(page('root'), '<h1>Dashboard</h1>') !== false);
-check('unmanaged WHM reseller is listed for root', strpos(page('root'), 'not yet managed') !== false);
+$html = page('root', ['view' => 'list', 'tier' => 'whm']);
+check('existing WHM reseller is listed automatically', strpos($html, 'plainres') !== false && (state()['resellers']['plainres']['tier'] ?? '') === 'whm');
+check('it is placed under root and marked as found', (state()['resellers']['plainres']['parent'] ?? '') === 'root' && !empty(state()['resellers']['plainres']['auto']));
+check('listing it changed nothing in WHM', count(calls('setupreseller')) === 0 && count(calls('setresellerlimits')) === 0);
+check('no Adopt option is shown', stripos(page('root'), 'Adopt') === false);
 
 echo "Root creates an Alpha\n";
 expectErr('root ACL is refused while "never give root access" is on', submit('root', ['action' => 'create', 'tier' => 'alpha', 'user' => 'alpha1', 'parent' => 'root', 'owner' => 'root', 'acl' => 'rootish']), 'root access');
@@ -169,13 +173,15 @@ expectErr('remove needs the confirmation box', submit('alpha1', ['action' => 're
 expectOk('alpha1 removes reseller rights from master1', submit('alpha1', ['action' => 'remove', 'user' => 'master1', 'confirm' => '1']));
 check('cust2 now owned by alpha1', fake()['accounts']['cust2']['owner'] === 'alpha1');
 check('master1 no longer a WHM reseller', !in_array('master1', fake()['resellers'], true) && !isset(state()['resellers']['master1']));
-expectOk('root adopts the plain reseller as WHM', submit('root', ['action' => 'create', 'tier' => 'whm', 'user' => 'plainres', 'parent' => 'alpha1', 'owner' => 'parent']));
+expectErr('creating an existing reseller again is refused', submit('root', ['action' => 'create', 'tier' => 'whm', 'user' => 'plainres', 'parent' => 'alpha1', 'owner' => 'parent']), 'already');
+expectOk('root upgrades the found WHM reseller straight to Alpha', submit('root', ['action' => 'tier', 'user' => 'plainres', 'to' => 'alpha']));
+check('plainres is now an Alpha under root', (state()['resellers']['plainres']['tier'] ?? '') === 'alpha' && (state()['resellers']['plainres']['parent'] ?? '') === 'root' && empty(state()['resellers']['plainres']['auto']));
 check('no second setupreseller for an existing reseller', count(array_filter(calls('setupreseller'), function ($c) {
     return $c['args']['user'] === 'plainres';
 })) === 0);
 
 echo "Pages render\n";
-foreach (['dashboard', 'create', 'settings', 'log'] as $v) {
+foreach (['dashboard', 'create', 'settings', 'log', 'list'] as $v) {
     $html = page('root', ['view' => $v, 'tier' => 'master']);
     check("root: $v", strpos($html, 'Something went wrong') === false && strpos($html, '</html>') !== false);
 }
@@ -194,6 +200,9 @@ check('no PHP errors logged', !is_file(getenv('GHR_DATA_DIR') . '/error.log') ||
 $dump = getenv('GHR_DUMP_DIR');
 if (is_string($dump) && $dump !== '' && is_dir($dump)) {
     file_put_contents("$dump/root-dashboard.html", page('root'));
+    file_put_contents("$dump/list-alpha.html", page('root', ['view' => 'list', 'tier' => 'alpha']));
+    file_put_contents("$dump/list-whm.html", page('root', ['view' => 'list', 'tier' => 'whm']));
+    file_put_contents("$dump/list-master-empty.html", page('root', ['view' => 'list', 'tier' => 'master']));
     file_put_contents("$dump/alpha-dashboard.html", page('alpha1'));
     file_put_contents("$dump/create-master.html", page('alpha1', ['view' => 'create', 'tier' => 'master']));
     file_put_contents("$dump/settings.html", page('root', ['view' => 'settings']));

@@ -17,6 +17,8 @@ final class Context
     /** Form values to show again after a failed submit. */
     public bool $refill = false;
     public string $dataDir = '';
+    /** The list to show after a successful action ('' = dashboard). */
+    public string $listTier = '';
 }
 
 /** HTML output. Every value from outside passes through h(). */
@@ -97,6 +99,9 @@ final class View
                 return self::suspend($c, $view === 'suspend');
             case 'accounts':
                 return self::accounts($c);
+            case 'list':
+                $t = $c->listTier !== '' ? $c->listTier : $c->req->get('tier');
+                return self::listPage($c, $t);
             case 'settings':
                 return $c->isRoot ? self::settings($c) : self::dashboard($c);
             case 'log':
@@ -109,12 +114,15 @@ final class View
     // ---------------------------------------------------------------- layout
 
     /**
-     * @param array{sub?:string,back?:bool,actions?:string,tab?:string} $o
+     * @param array{sub?:string,back?:string,actions?:string,tab?:string} $o
      */
     private static function layout(Context $c, string $title, string $body, array $o = []): string
     {
         $tab  = $o['tab'] ?? 'dashboard';
-        $tabs = [['dashboard', 'app.cgi', 'grid', 'Overview']];
+        $tabs = [['dashboard', 'app.cgi', 'grid', 'Dashboard']];
+        foreach (self::visibleTiers($c) as $t) {
+            $tabs[] = ['list-' . $t, 'app.cgi?view=list&amp;tier=' . $t, self::tierIcon($t), Hierarchy::TIER_NAMES[$t] . ' Resellers'];
+        }
         if ($c->isRoot) {
             $tabs[] = ['settings', 'app.cgi?view=settings', 'sliders', 'Settings'];
             $tabs[] = ['log', 'app.cgi?view=log', 'activity', 'Activity log'];
@@ -127,7 +135,7 @@ final class View
         $cls  = $c->isRoot ? 't-root' : 't-' . $c->tier;
 
         $head = '<div class="ph"><div>'
-            . (!empty($o['back']) ? '<a class="back" href="app.cgi">' . self::icon('back') . 'Back to overview</a>' : '')
+            . (!empty($o['back']) ? '<a class="back" href="' . $o['back'] . '">' . self::icon('back') . 'Back</a>' : '')
             . '<h1>' . self::h($title) . '</h1>'
             . (isset($o['sub']) && $o['sub'] !== '' ? '<p>' . $o['sub'] . '</p>' : '')
             . '</div>' . (isset($o['actions']) ? '<div class="pa">' . $o['actions'] . '</div>' : '') . '</div>';
@@ -190,7 +198,7 @@ h1{margin:0;font-size:24px;line-height:1.25;letter-spacing:-.02em;color:var(--in
 .btn.sec{background:var(--sf);border-color:var(--bd2);color:var(--ink)}.btn.sec:hover{background:var(--sf2);border-color:#b8c2cf}
 .btn.dng{background:var(--err);color:#fff}.btn.dng:hover{background:#991b1b}.btn.sm{height:32px;padding:0 12px;font-size:13px}.btn.ico{width:32px;padding:0}
 .btn:disabled{opacity:.45;cursor:not-allowed}
-.btn:focus-visible,summary:focus-visible,.seg button:focus-visible,.tabs a:focus-visible{outline:none;box-shadow:0 0 0 3px rgba(35,39,46,.22)}
+.btn:focus-visible,summary:focus-visible,.tabs a:focus-visible{outline:none;box-shadow:0 0 0 3px rgba(35,39,46,.22)}
 .msg{display:flex;align-items:flex-start;gap:10px;padding:13px 16px;border-radius:10px;margin-bottom:22px;font-weight:500;border:1px solid}.msg .i{margin-top:1px}
 .msg.ok{background:#f0fdf4;border-color:#bbf7d0;color:#166534}.msg.err{background:#fef2f2;border-color:#fecaca;color:#991b1b}
 .note{display:flex;gap:12px;padding:14px 16px;border-radius:10px;border:1px solid;font-size:13.5px;margin-bottom:22px}.note .i{margin-top:1px}.note b{display:block}
@@ -210,10 +218,6 @@ h1{margin:0;font-size:24px;line-height:1.25;letter-spacing:-.02em;color:var(--in
 .card-h{display:flex;align-items:center;justify-content:space-between;gap:12px 16px;flex-wrap:wrap;padding:16px 20px;border-bottom:1px solid var(--bd)}
 .card-h h2{margin:0;font-size:15px;color:var(--ink);font-weight:700;letter-spacing:-.01em}.card-h p{margin:2px 0 0;color:var(--mu);font-size:13px}
 .card-b{padding:20px}.tools{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
-.seg{display:inline-flex;background:#f1f5f9;border-radius:9px;padding:3px;gap:2px;flex-wrap:wrap}
-.seg button{border:0;background:transparent;font:inherit;font-size:13px;font-weight:600;color:var(--mu);padding:5px 11px;border-radius:7px;cursor:pointer;display:inline-flex;gap:7px;align-items:center}
-.seg button:hover{color:var(--ink)}.seg button.on{background:var(--sf);color:var(--ink);box-shadow:0 1px 2px rgba(15,23,42,.1)}
-.seg .n{font-size:11.5px;background:rgba(100,116,139,.13);border-radius:99px;padding:0 7px;line-height:18px}
 .search{position:relative}.search .i{position:absolute;left:11px;top:50%;transform:translateY(-50%);color:var(--fa);width:16px;height:16px}.search input[type=search]{padding-left:34px;width:250px;height:36px}
 .tbl{width:100%;border-collapse:separate;border-spacing:0}
 .tbl th{text-align:left;font-size:11.5px;font-weight:700;color:var(--mu);text-transform:uppercase;letter-spacing:.05em;padding:10px 16px;background:var(--sf2);border-bottom:1px solid var(--bd);white-space:nowrap}
@@ -224,7 +228,7 @@ h1{margin:0;font-size:24px;line-height:1.25;letter-spacing:-.02em;color:var(--in
 .av{width:36px;height:36px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:12.5px;flex:none;text-transform:uppercase;letter-spacing:.02em}
 .pill{display:inline-flex;align-items:center;gap:6px;border-radius:99px;padding:2px 10px;font-size:12px;font-weight:600;white-space:nowrap;line-height:20px}
 .dot{width:6px;height:6px;border-radius:50%;background:currentColor}.st-ok{background:var(--oks);color:var(--ok)}.st-off{background:var(--errs);color:var(--err)}
-.m{min-width:132px}.m .mt{display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:13px}.m .mt b{color:var(--ink);font-weight:600}.m .mt span{color:var(--mu);font-size:12px}.m .bar{margin-top:6px;height:5px}
+.m{min-width:104px}.m .mt{display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:13px}.m .mt b{color:var(--ink);font-weight:600}.m .mt span{color:var(--mu);font-size:12px}.m .bar{margin-top:6px;height:5px}
 .kv{display:flex;justify-content:space-between;gap:12px;font-size:13px;white-space:nowrap}.kv span{color:var(--mu)}.kv b{color:var(--ink);font-weight:600}.kv+.kv{margin-top:2px}
 .acts{display:flex;gap:6px;justify-content:flex-end;align-items:center}
 details.menu{position:relative;display:inline-block}details.menu>summary{list-style:none}details.menu>summary::-webkit-details-marker{display:none}
@@ -236,7 +240,7 @@ details.menu[open]>summary.btn.sec{background:var(--sf2)}
 .pop .lbl{padding:6px 10px 4px;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--fa);font-weight:700}
 .pop.wide{min-width:320px}.pop.wide a{align-items:flex-start;white-space:normal;padding:10px}.pop.wide a b{display:block;color:var(--ink);font-weight:600}.pop.wide a small{display:block;color:var(--mu);font-weight:400;font-size:12.5px}
 .pop.wide .ic{width:32px;height:32px;border-radius:9px}.pop.wide .ic .i{color:inherit}
-.empty{text-align:center;padding:52px 24px;color:var(--mu)}.empty .ic{margin:0 auto 14px}.empty h3{margin:0 0 4px;color:var(--ink);font-size:15px}.empty p{margin:0 auto;max-width:440px}.empty .btn{margin-top:16px}
+.empty{text-align:center;padding:52px 24px;color:var(--mu)}.empty .ic{margin:0 auto 14px}.empty h3{margin:0 0 4px;color:var(--ink);font-size:15px}.empty p{margin:0 auto;max-width:440px}.empty .tools{justify-content:center;margin-top:18px}
 .tree,.tree ul{list-style:none;margin:0;padding:0}.tree ul{margin-left:17px;padding-left:24px}
 .tree li{position:relative;padding:5px 0}.tree ul>li:before{content:"";position:absolute;left:-24px;top:23px;width:18px;border-top:1px dashed var(--bd2)}.tree ul>li:after{content:"";position:absolute;left:-24px;top:0;bottom:0;border-left:1px dashed var(--bd2)}.tree ul>li:last-child:after{bottom:auto;height:23px}
 .node{display:inline-flex;align-items:center;gap:10px;padding:5px 14px 5px 5px;border:1px solid var(--bd);border-radius:99px;background:var(--sf);text-decoration:none;max-width:100%}
@@ -427,33 +431,54 @@ JS;
         return '<div class="empty"><div class="ic big t-plain">' . self::icon($icon) . '</div><h3>' . self::h($title) . '</h3><p>' . self::h($text) . '</p>' . $extra . '</div>';
     }
 
-    private static function newMenu(Context $c, string $label = 'New reseller'): string
+    /** The reseller types the logged-in user can see lists of. */
+    private static function visibleTiers(Context $c): array
     {
-        $tiers = Service::CREATABLE[$c->tier] ?? [];
-        if (!$tiers) {
-            return '';
+        if ($c->isRoot) {
+            return ['alpha', 'master', 'whm'];
         }
-        $items = '<div class="lbl">Create a reseller</div>';
-        foreach ($tiers as $t) {
-            $items .= '<a href="app.cgi?view=create&amp;tier=' . $t . '"><span class="ic t-' . $t . '">' . self::icon($t === 'alpha' ? 'layers' : ($t === 'master' ? 'stack' : 'server')) . '</span>'
-                . '<span><b>' . Hierarchy::TIER_NAMES[$t] . ' reseller</b><small>' . self::h(self::TIER_ABOUT[$t][0]) . '</small></span></a>';
+        return $c->tier === 'alpha' ? ['master', 'whm'] : ['whm'];
+    }
+
+    private static function tierIcon(string $t): string
+    {
+        return $t === 'alpha' ? 'layers' : ($t === 'master' ? 'stack' : 'server');
+    }
+
+    private static function listUrl(string $tier): string
+    {
+        return in_array($tier, Validate::TIERS, true) ? 'app.cgi?view=list&amp;tier=' . $tier : 'app.cgi';
+    }
+
+    /** "+ WHM", "+ Master", "+ Alpha" buttons for what the user may create. */
+    private static function addButtons(Context $c, string $only = ''): string
+    {
+        $out = '';
+        foreach (array_reverse(Service::CREATABLE[$c->tier] ?? []) as $t) {
+            if ($only !== '' && $t !== $only) {
+                continue;
+            }
+            $out .= '<a class="btn ' . ($only !== '' ? 'pri' : 'sec') . '" href="app.cgi?view=create&amp;tier=' . $t . '">' . self::icon('plus') . ($only !== '' ? 'Add ' . Hierarchy::TIER_NAMES[$t] . ' reseller' : Hierarchy::TIER_NAMES[$t]) . '</a>';
         }
-        return '<details class="menu"><summary class="btn pri">' . self::icon('plus') . self::h($label) . self::icon('chevron') . '</summary><div class="pop wide">' . $items . '</div></details>';
+        return $out === '' ? '' : '<div class="tools">' . $out . '</div>';
     }
 
     // ------------------------------------------------------------- dashboard
 
     private static function dashboard(Context $c): string
     {
-        $hz   = $c->hz;
-        $snap = $hz->snapshot();
-        $body = '';
-        $from = $c->isRoot ? 'root' : $c->user;
+        $hz    = $c->hz;
+        $snap  = $hz->snapshot();
+        $body  = '';
+        $from  = $c->isRoot ? 'root' : $c->user;
         $scope = $hz->subtree($from);
 
-        $groups = ['alpha' => [], 'master' => [], 'whm' => [], 'plain' => []];
+        $count = ['alpha' => 0, 'master' => 0, 'whm' => 0];
         foreach ($scope as $r) {
-            $groups[$hz->isManaged($r) ? (string)$hz->tier($r) : 'plain'][] = $r;
+            $t = (string)$hz->tier($r);
+            if (isset($count[$t])) {
+                $count[$t]++;
+            }
         }
 
         if ($c->isRoot) {
@@ -461,17 +486,15 @@ JS;
             foreach ($snap->accounts as $a) {
                 $susp += !empty($a['suspended']) ? 1 : 0;
             }
+            $link = function (string $t): string {
+                return '<a href="' . self::listUrl($t) . '" style="text-decoration:none">View list →</a>';
+            };
             $body .= '<div class="kpis">'
-                . self::kpi('Alpha resellers', 'layers', 't-alpha', (string)count($groups['alpha']), 'Top-level partners')
-                . self::kpi('Master resellers', 'stack', 't-master', (string)count($groups['master']), 'Mid-level resellers')
-                . self::kpi('WHM resellers', 'server', 't-whm', (string)count($groups['whm']), $groups['plain'] ? count($groups['plain']) . ' more not yet managed' : 'All resellers are managed')
+                . self::kpi('Alpha resellers', 'layers', 't-alpha', (string)$count['alpha'], $link('alpha'))
+                . self::kpi('Master resellers', 'stack', 't-master', (string)$count['master'], $link('master'))
+                . self::kpi('WHM resellers', 'server', 't-whm', (string)$count['whm'], $link('whm'))
                 . self::kpi('cPanel accounts', 'users', 't-acct', number_format(count($snap->accounts)), $susp . ' suspended')
                 . '</div>';
-            if ($groups['plain']) {
-                $n = count($groups['plain']);
-                $body .= '<div class="note info">' . self::icon('info') . '<div><b>' . $n . ' WHM reseller' . ($n === 1 ? ' is' : 's are') . ' not yet managed by this plugin.</b>'
-                    . 'Adopt them as Alpha, Master or WHM resellers to place them in the hierarchy and apply limits. Filter the table by “Unmanaged” to find them.</div></div>';
-            }
         } else {
             $l = (array)($hz->record($c->user)['limits'] ?? []);
             $u = self::usage($c, $c->user);
@@ -486,82 +509,68 @@ JS;
                 . '</div>';
         }
 
-        $body .= self::resellerTable($c, $scope, $groups);
-        if (count($scope) > count($groups['plain'])) {
-            $body .= '<section class="card"><div class="card-h"><div><h2>Hierarchy</h2><p>Who sits under whom. Limits apply to each reseller’s whole branch.</p></div></div>'
-                . '<div class="card-b"><ul class="tree"><li>' . self::treeNode($c, $from, true) . self::treeChildren($c, $from) . '</li></ul></div></section>';
-        }
+        $body .= '<section class="card"><div class="card-h"><div><h2>Hierarchy</h2><p>Who sits under whom. Limits apply to each reseller’s whole branch.</p></div></div>';
+        $body .= $scope
+            ? '<div class="card-b"><ul class="tree"><li>' . self::treeNode($c, $from, true) . self::treeChildren($c, $from) . '</li></ul></div></section>'
+            : self::emptyState('users', 'No resellers yet', 'Turn an existing cPanel account into a reseller to get started. Its website, email and files stay as they are.', self::addButtons($c)) . '</section>';
 
-        $sub = $c->isRoot ? 'Every reseller on this server, their limits and current usage.'
-            : 'Resellers in your branch and how much of your allowance they use.';
-        return self::layout($c, 'Dashboard', $body, ['sub' => self::h($sub), 'actions' => self::newMenu($c)]);
+        $sub = $c->isRoot ? 'All resellers on this server at a glance.' : 'Your allowance and the resellers in your branch.';
+        return self::layout($c, 'Dashboard', $body, ['sub' => self::h($sub), 'actions' => self::addButtons($c)]);
     }
 
-    /**
-     * @param string[] $scope
-     * @param array<string,string[]> $groups
-     */
-    private static function resellerTable(Context $c, array $scope, array $groups): string
+    /** One reseller type: Alpha, Master or WHM resellers. */
+    private static function listPage(Context $c, string $tier): string
     {
-        $head = '<div class="card-h"><div><h2>Resellers</h2><p>' . count($scope) . ' in total</p></div>';
-        if (!$scope) {
-            return '<section class="card">' . $head . '</div>'
-                . self::emptyState('users', 'No resellers yet', 'Turn an existing cPanel account into a reseller to get started. Its website, email and files stay as they are.',
-                    '<div>' . self::newMenu($c, 'Create the first reseller') . '</div>') . '</section>';
+        if (!in_array($tier, self::visibleTiers($c), true)) {
+            return self::dashboard($c);
         }
         $hz    = $c->hz;
         $snap  = $hz->snapshot();
-        $seg   = '';
-        $shown = 0;
-        foreach (['alpha', 'master', 'whm', 'plain'] as $t) {
-            if ($groups[$t]) {
-                $shown++;
-                $seg .= '<button type="button" data-tier="' . $t . '" aria-pressed="false">' . ($t === 'plain' ? 'Unmanaged' : Hierarchy::TIER_NAMES[$t]) . '<span class="n">' . count($groups[$t]) . '</span></button>';
+        $name  = Hierarchy::TIER_NAMES[$tier];
+        $users = [];
+        foreach ($hz->subtree($c->isRoot ? 'root' : $c->user) as $r) {
+            if ($hz->tier($r) === $tier) {
+                $users[] = $r;
             }
         }
-        $tools = '<div class="tools">';
-        if ($shown > 1) {
-            $tools .= '<div class="seg" role="group" aria-label="Filter by type"><button type="button" class="on" data-tier="all" aria-pressed="true">All<span class="n">' . count($scope) . '</span></button>' . $seg . '</div>';
+        $opts = ['tab' => 'list-' . $tier, 'sub' => self::h(self::TIER_ABOUT[$tier][0]), 'actions' => self::addButtons($c, $tier)];
+        $title = $name . ' Resellers';
+        if (!$users) {
+            return self::layout($c, $title, '<section class="card">' . self::emptyState(self::tierIcon($tier), 'No ' . $name . ' resellers yet',
+                'Turn an existing cPanel account into a ' . $name . ' reseller. Its website, email and files stay as they are.', self::addButtons($c, $tier)) . '</section>', $opts);
         }
-        $tools .= '<label class="search">' . self::icon('search') . '<input type="search" placeholder="Search username or domain" aria-label="Search resellers"></label></div>';
 
-        $showSub = $groups['alpha'] || $groups['master'];
-        $rows    = '';
-        foreach ($scope as $r) {
-            $managed = $hz->isManaged($r);
-            $tier    = $managed ? (string)$hz->tier($r) : 'plain';
-            $rec     = $managed ? $hz->record($r) : [];
-            $l       = (array)($rec['limits'] ?? []);
-            $u       = self::usage($c, $r);
-            $acct    = $snap->accounts[$r] ?? ['domain' => '', 'owner' => '?', 'suspended' => false];
-            $susp    = !empty($acct['suspended']) || !empty($rec['suspended']);
-
-            $row = '<tr data-tier="' . $tier . '"><td><div class="ident">' . self::avatar($r, 't-' . $tier) . '<span><b>' . self::h($r) . '</b><small>' . self::h((string)$acct['domain']) . '</small></span></div></td>'
-                . '<td>' . self::tierPill($tier) . '</td>'
-                . '<td class="hide-sm">' . ($managed ? self::h($hz->parent($r)) : '<span class="mu">owner ' . self::h((string)$acct['owner']) . '</span>') . '</td>';
-            if ($showSub) {
-                $sub = '';
-                if ($tier === 'alpha') {
-                    $sub .= '<div class="kv"><span>Master</span><b>' . self::h(self::limitText($u['masters'], $l['master_limit'] ?? null)) . '</b></div>';
-                }
-                if ($tier === 'alpha' || $tier === 'master') {
-                    $sub .= '<div class="kv"><span>WHM</span><b>' . self::h(self::limitText($u['whms'], $l['whm_limit'] ?? null)) . '</b></div>';
-                }
-                $row .= '<td class="hide-md">' . ($sub !== '' ? $sub : '<span class="mu">—</span>') . '</td>';
+        $rows = '';
+        foreach ($users as $r) {
+            $rec  = $hz->record($r);
+            $l    = (array)($rec['limits'] ?? []);
+            $u    = self::usage($c, $r);
+            $acct = $snap->accounts[$r] ?? ['domain' => '', 'owner' => '?', 'plan' => '', 'suspended' => false];
+            $susp = !empty($acct['suspended']) || !empty($rec['suspended']);
+            $auto = !empty($rec['auto']);
+            $rows .= '<tr><td><div class="ident">' . self::avatar($r, 't-' . $tier) . '<span><b>' . self::h($r) . '</b><small>' . self::h((string)$acct['domain']) . '</small></span></div></td>'
+                . ($tier !== 'alpha' ? '<td class="hide-sm">' . self::h($hz->parent($r)) . '</td>' : '');
+            if ($tier === 'alpha') {
+                $rows .= '<td>' . self::meter($u['masters'], $l['master_limit'] ?? null) . '</td>';
             }
-            $row .= '<td>' . self::meter($u['cpanel'], $l['cpanel_limit'] ?? null) . '</td>'
-                . '<td class="hide-sm">' . self::meter($u['disk_mb'], $l['disk_mb'] ?? null, true) . '</td>'
-                . '<td class="hide-md">' . self::meter($u['bw_mb'], $l['bw_mb'] ?? null, true) . '</td>'
+            if ($tier !== 'whm') {
+                $rows .= '<td>' . self::meter($u['whms'], $l['whm_limit'] ?? null) . '</td>';
+            }
+            $rows .= '<td>' . ($auto ? '<b style="color:var(--ink)">' . number_format($u['cpanel']) . '</b> <span class="mu">· WHM limits</span>' : self::meter($u['cpanel'], $l['cpanel_limit'] ?? null)) . '</td>'
+                . '<td class="hide-sm">' . ($auto ? '<b style="color:var(--ink)">' . self::h(self::mb($u['disk_mb'])) . '</b>' : self::meter($u['disk_mb'], $l['disk_mb'] ?? null, true)) . '</td>'
+                . '<td class="hide-md">' . ($auto ? '<b style="color:var(--ink)">' . self::h(self::mb($u['bw_mb'])) . '</b>' : self::meter($u['bw_mb'], $l['bw_mb'] ?? null, true)) . '</td>'
+                . '<td class="hide-md">' . self::h((string)$acct['plan']) . '</td>'
                 . '<td>' . self::statusPill($susp) . '</td>'
-                . '<td><div class="acts">' . ($managed ? self::rowActions($c, $r, $tier, $susp) : self::adoptMenu($c, $r)) . '</div></td></tr>';
-            $rows .= $row;
+                . '<td><div class="acts">' . self::rowActions($c, $r, $tier, $susp) . '</div></td></tr>';
         }
-
-        $th = '<tr><th>Reseller</th><th>Type</th><th class="hide-sm">Under</th>' . ($showSub ? '<th class="hide-md">Sub-resellers</th>' : '')
-            . '<th>Accounts</th><th class="hide-sm">Disk</th><th class="hide-md">Bandwidth</th><th>Status</th><th class="r"><span hidden>Actions</span></th></tr>';
-        return '<section class="card" data-table="resellers">' . $head . $tools . '</div>'
-            . '<div class="tw"><table class="tbl" id="resellers"><thead>' . $th . '</thead><tbody>' . $rows . '</tbody></table></div>'
-            . '<div id="resellers-none" hidden>' . self::emptyState('search', 'No matches', 'No reseller matches this filter.') . '</div></section>';
+        $th = '<tr><th>Reseller</th>' . ($tier !== 'alpha' ? '<th class="hide-sm">Under</th>' : '') . ($tier === 'alpha' ? '<th>Masters</th>' : '') . ($tier !== 'whm' ? '<th>WHMs</th>' : '')
+            . '<th>Accounts</th><th class="hide-sm">Disk</th><th class="hide-md">Bandwidth</th><th class="hide-md">Package</th><th>Status</th><th class="r"><span hidden>Actions</span></th></tr>';
+        $id   = 'list-' . $tier;
+        $body = '<section class="card" data-table="' . $id . '"><div class="card-h"><div><h2>' . $name . ' resellers</h2><p>' . count($users) . ' in total</p></div>'
+            . '<div class="tools"><label class="search">' . self::icon('search') . '<input type="search" placeholder="Search username or domain" aria-label="Search ' . $name . ' resellers"></label></div></div>'
+            . '<div class="tw"><table class="tbl" id="' . $id . '"><thead>' . $th . '</thead><tbody>' . $rows . '</tbody></table></div>'
+            . '<div id="' . $id . '-none" hidden>' . self::emptyState('search', 'No matches', 'No reseller matches this search.') . '</div></section>';
+        return self::layout($c, $title, $body, $opts);
     }
 
     private static function limitText(float $used, $limit): string
@@ -592,20 +601,6 @@ JS;
             . '<a class="dng" href="app.cgi?view=remove' . $q . '">' . self::icon('userx') . 'Remove reseller rights</a>';
         return '<a class="btn sec sm" href="app.cgi?view=edit' . $q . '">' . self::icon('edit') . 'Manage</a>'
             . '<details class="menu"><summary class="btn sec sm ico" aria-label="More actions for ' . self::h($r) . '">' . self::icon('dots') . '</summary><div class="pop">' . $menu . '</div></details>';
-    }
-
-    private static function adoptMenu(Context $c, string $r): string
-    {
-        if (!$c->isRoot) {
-            return '';
-        }
-        $q     = '&amp;user=' . rawurlencode($r);
-        $items = '<div class="lbl">Bring under management</div>';
-        foreach (['alpha' => 'Make Alpha', 'master' => 'Make Master', 'whm' => 'Manage as WHM'] as $t => $label) {
-            $items .= '<a href="app.cgi?view=create&amp;tier=' . $t . $q . '"><span class="ic t-' . $t . '">' . self::icon($t === 'alpha' ? 'layers' : ($t === 'master' ? 'stack' : 'server')) . '</span>'
-                . '<span><b>' . $label . '</b><small>' . self::h(self::TIER_ABOUT[$t][0]) . '</small></span></a>';
-        }
-        return '<details class="menu"><summary class="btn sec sm">Adopt' . self::icon('chevron') . '</summary><div class="pop wide">' . $items . '</div></details>';
     }
 
     private static function treeNode(Context $c, string $u, bool $top = false): string
@@ -652,7 +647,7 @@ JS;
         $parents = $hz->parentChoices($c->user, $c->isRoot, $tier);
         if (!$parents) {
             return self::layout($c, $title, '<section class="card">' . self::emptyState('alert', 'Nowhere to place it yet',
-                'A ' . $name . ' reseller needs a reseller of a higher type above it. Create that first.') . '</section>', ['back' => true]);
+                'A ' . $name . ' reseller needs a reseller of a higher type above it. Create that first.') . '</section>', ['back' => self::listUrl($tier), 'tab' => 'list-' . $tier]);
         }
         $user = self::val($c, 'user', $c->req->get('user'));
         $list = '';
@@ -673,9 +668,9 @@ JS;
 
         $body = '<form method="post" action="app.cgi?view=create&amp;tier=' . $tier . '">' . self::hidden($c, 'create') . '<input type="hidden" name="tier" value="' . $tier . '">'
             . '<div class="split"><div>' . $form
-            . '<div class="formfoot"><a class="btn sec" href="app.cgi">Cancel</a><button class="btn pri" type="submit">' . self::icon('userplus') . 'Create ' . $name . ' reseller</button></div></div>'
+            . '<div class="formfoot"><a class="btn sec" href="' . self::listUrl($tier) . '">Cancel</a><button class="btn pri" type="submit">' . self::icon('userplus') . 'Create ' . $name . ' reseller</button></div></div>'
             . '<aside class="stack">' . self::aboutCard($tier) . self::capacityCard($c) . '</aside></div></form>';
-        return self::layout($c, $title, $body, ['back' => true, 'sub' => self::h(self::TIER_ABOUT[$tier][0])]);
+        return self::layout($c, $title, $body, ['back' => self::listUrl($tier), 'tab' => 'list-' . $tier, 'sub' => self::h(self::TIER_ABOUT[$tier][0])]);
     }
 
     private static function aboutCard(string $tier): string
@@ -716,8 +711,7 @@ JS;
             return self::notAllowed($c);
         }
         if (!$hz->isManaged($user)) {
-            return self::layout($c, $user, '<section class="card">' . self::emptyState('info', 'Not managed yet',
-                'This is a plain WHM reseller. Use “Adopt” on the overview to bring it under management first.') . '</section>', ['back' => true]);
+            return self::notAllowed($c);
         }
         $rec  = $hz->record($user);
         $tier = (string)$rec['tier'];
@@ -728,6 +722,7 @@ JS;
         $q    = '&amp;user=' . rawurlencode($user);
 
         $form = '<div class="stack">'
+            . (!empty($rec['auto']) ? '<div class="note warn" style="margin:0">' . self::icon('info') . '<div><b>Limits not set here yet</b>This WHM reseller was found on the server. Its current WHM limits stay in place until you save this form, which applies the limits below.</div></div>' : '')
             . '<section class="card"><div class="card-b"><div class="profile">' . self::avatar($user, 't-' . $tier) . '<div><b>' . self::h($user) . '</b><div class="meta">'
             . self::tierPill($tier) . self::statusPill($susp) . '<span>' . self::h((string)$acct['domain']) . '</span><span>· under ' . self::h($hz->parent($user)) . '</span></div></div></div></div></section>'
             . self::section('Ownership and privileges', '', '<div class="grid2">' . self::ownerRow($c, self::val($c, 'owner', (string)($rec['owner_mode'] ?? 'self')))
@@ -758,10 +753,10 @@ JS;
 
         $body = '<form method="post" action="app.cgi?view=edit' . $q . '">' . self::hidden($c, 'edit') . '<input type="hidden" name="user" value="' . self::h($user) . '">'
             . '<div class="split"><div>' . $form
-            . '<div class="formfoot"><a class="btn sec" href="app.cgi">Cancel</a><button class="btn pri" type="submit">' . self::icon('ok') . 'Save changes</button></div></div>'
+            . '<div class="formfoot"><a class="btn sec" href="' . self::listUrl($tier) . '">Cancel</a><button class="btn pri" type="submit">' . self::icon('ok') . 'Save changes</button></div></div>'
             . '<aside class="stack"><section class="card"><div class="card-h"><div><h2>Usage</h2><p>This reseller’s whole branch.</p></div></div><div class="card-b"><dl class="dl">' . $use . '</dl></div></section>'
             . '<section class="card"><div class="card-h"><div><h2>Actions</h2></div></div><div class="card-b links" style="padding-top:8px;padding-bottom:8px">' . $links . '</div></section></aside></div></form>';
-        return self::layout($c, 'Manage ' . $user, $body, ['back' => true, 'sub' => self::h(Hierarchy::TIER_NAMES[$tier] . ' reseller · ' . (string)$acct['domain'])]);
+        return self::layout($c, 'Manage ' . $user, $body, ['back' => self::listUrl($tier), 'tab' => 'list-' . $tier, 'sub' => self::h(Hierarchy::TIER_NAMES[$tier] . ' reseller · ' . (string)$acct['domain'])]);
     }
 
     /** @param string[] $parents */
@@ -830,11 +825,12 @@ JS;
 
     // --------------------------------------------------------- confirm pages
 
-    private static function confirmPage(Context $c, string $title, string $icon, string $tone, string $heading, string $lead, string $inner): string
+    private static function confirmPage(Context $c, string $title, string $icon, string $tone, string $heading, string $lead, string $inner, string $tier = ''): string
     {
+        $inner = str_replace('<a class="btn sec" href="app.cgi">Cancel</a>', '<a class="btn sec" href="' . self::listUrl($tier) . '">Cancel</a>', $inner);
         $body = '<section class="card confirm"><div class="card-b"><div class="cf-h"><span class="ic big ' . $tone . '">' . self::icon($icon) . '</span>'
             . '<div><h2>' . self::h($heading) . '</h2><p>' . $lead . '</p></div></div>' . $inner . '</div></section>';
-        return self::layout($c, $title, $body, ['back' => true]);
+        return self::layout($c, $title, $body, ['back' => self::listUrl($tier), 'tab' => $tier !== '' ? 'list-' . $tier : 'dashboard']);
     }
 
     /** @param string[] $users */
@@ -876,7 +872,7 @@ JS;
             . '<ul class="impact">' . $items . '</ul>'
             . '<div class="cf-foot"><a class="btn sec" href="app.cgi">Cancel</a><button class="btn pri" type="submit">' . self::icon($upgrade ? 'up' : 'down') . ($upgrade ? 'Upgrade' : 'Downgrade') . ' to ' . Hierarchy::TIER_NAMES[$to] . '</button></div></form>';
         return self::confirmPage($c, 'Change reseller type', $upgrade ? 'up' : 'down', 't-' . $to, ($upgrade ? 'Upgrade ' : 'Downgrade ') . $user,
-            'Change <strong>' . self::h($user) . '</strong> from a ' . Hierarchy::TIER_NAMES[$from] . ' to a ' . Hierarchy::TIER_NAMES[$to] . ' reseller.', $inner);
+            'Change <strong>' . self::h($user) . '</strong> from a ' . Hierarchy::TIER_NAMES[$from] . ' to a ' . Hierarchy::TIER_NAMES[$to] . ' reseller.', $inner, $from);
     }
 
     private static function remove(Context $c): string
@@ -896,11 +892,11 @@ JS;
             $items .= '<li>' . self::icon('users') . '<div>Resellers under it move up to <strong>' . self::h($parent) . '</strong>:' . self::chips($children) . '</div></li>';
         }
         $inner = '<form method="post" action="app.cgi?view=remove&amp;user=' . rawurlencode($user) . '" data-confirm="Remove reseller rights from ' . self::h($user) . '?">' . self::hidden($c, 'remove')
-            . '<input type="hidden" name="user" value="' . self::h($user) . '"><ul class="impact">' . $items . '</ul>'
+            . '<input type="hidden" name="user" value="' . self::h($user) . '"><input type="hidden" name="tier" value="' . self::h((string)$hz->tier($user)) . '"><ul class="impact">' . $items . '</ul>'
             . '<label class="check"><input type="checkbox" id="confirm" name="confirm" value="1"> I understand what will change</label>'
             . '<div class="cf-foot"><a class="btn sec" href="app.cgi">Cancel</a><button class="btn dng" type="submit" data-needs="confirm">' . self::icon('userx') . 'Remove reseller rights</button></div></form>';
         return self::confirmPage($c, 'Remove reseller rights', 'alert', 't-err', 'Remove reseller rights from ' . $user,
-            'This cannot be undone from here. You can make the account a reseller again later.', $inner);
+            'This cannot be undone from here. You can make the account a reseller again later.', $inner, (string)$hz->tier($user));
     }
 
     private static function suspend(Context $c, bool $on): string
@@ -921,7 +917,7 @@ JS;
             . ($on ? '<div style="margin-bottom:20px">' . self::field('reason', 'Reason', '<input type="text" id="reason" name="reason" maxlength="200" placeholder="For example: unpaid invoice">', 'Saved with the suspension and in the activity log.') . '</div>' : '')
             . '<div class="cf-foot"><a class="btn sec" href="app.cgi">Cancel</a><button class="btn ' . ($on ? 'dng' : 'pri') . '" type="submit">' . self::icon($on ? 'pause' : 'play') . $word . '</button></div></form>';
         return self::confirmPage($c, $word . ' reseller', $on ? 'pause' : 'play', $on ? 't-warn' : 't-ok', $word . ' ' . $user,
-            $on ? 'Suspended sites stop serving and their owners cannot log in.' : 'Sites start serving again and their owners can log in.', $inner);
+            $on ? 'Suspended sites stop serving and their owners cannot log in.' : 'Sites start serving again and their owners can log in.', $inner, (string)$hz->tier($user));
     }
 
     private static function accounts(Context $c): string
@@ -961,7 +957,8 @@ JS;
                 . '<div class="tw"><table class="tbl" id="accts"><thead><tr><th>Account</th><th>Type</th><th class="hide-sm">Package</th><th>Disk</th><th class="hide-sm">Bandwidth</th><th>Status</th></tr></thead><tbody>' . $rows . '</tbody></table></div>'
                 . '<div id="accts-none" hidden>' . self::emptyState('search', 'No matches', 'No account matches this search.') . '</div></section>';
         }
-        return self::layout($c, 'Accounts owned by ' . $user, $body, ['back' => true,
+        $ut = (string)$hz->tier($user);
+        return self::layout($c, 'Accounts owned by ' . $user, $body, ['back' => self::listUrl($ut), 'tab' => $ut !== '' ? 'list-' . $ut : 'dashboard',
             'actions' => '<a class="btn sec" href="app.cgi?view=edit&amp;user=' . rawurlencode($user) . '">' . self::icon('edit') . 'Manage ' . self::h($user) . '</a>']);
     }
 
@@ -1014,6 +1011,6 @@ JS;
 
     private static function notAllowed(Context $c): string
     {
-        return self::layout($c, 'Not available', '<section class="card">' . self::emptyState('lock', 'Not available', 'That reseller does not exist or you do not manage it.') . '</section>', ['back' => true]);
+        return self::layout($c, 'Not available', '<section class="card">' . self::emptyState('lock', 'Not available', 'That reseller does not exist or you do not manage it.') . '</section>', ['back' => 'app.cgi']);
     }
 }

@@ -76,6 +76,58 @@ final class Service
         return $msg;
     }
 
+    // ------------------------------------------------------------------ import
+
+    /**
+     * Lists every WHM reseller the plugin does not know yet as a WHM reseller,
+     * the way WHM itself sees it. It goes under its owner when that owner is an
+     * Alpha or Master reseller, otherwise under root. Nothing is changed in WHM:
+     * its current limits stay until someone saves new ones here.
+     *
+     * @return string[] the usernames added
+     */
+    public function importUnmanaged(Snapshot $snap): array
+    {
+        $missing = [];
+        foreach (array_keys($snap->resellers) as $u) {
+            $u = (string)$u;
+            if ($u !== 'root' && Validate::isUsername($u) && isset($snap->accounts[$u]) && !isset($snap->state['resellers'][$u])) {
+                $missing[] = $u;
+            }
+        }
+        if (!$missing) {
+            return [];
+        }
+        $added = $this->store->transaction(function (array &$state) use ($snap, $missing) {
+            $added = [];
+            foreach ($missing as $u) {
+                if (isset($state['resellers'][$u])) {
+                    continue;
+                }
+                $owner  = (string)($snap->accounts[$u]['owner'] ?? 'root');
+                $otier  = (string)($state['resellers'][$owner]['tier'] ?? '');
+                $parent = in_array($otier, ['alpha', 'master'], true) ? $owner : 'root';
+                $state['resellers'][$u] = [
+                    'tier'       => 'whm',
+                    'parent'     => $parent,
+                    'limits'     => ['cpanel_limit' => null, 'disk_mb' => null, 'bw_mb' => null, 'oversell_disk' => false, 'oversell_bw' => false],
+                    'acl'        => '',
+                    'owner_mode' => $owner === $u ? 'self' : ($owner === $parent ? 'parent' : 'root'),
+                    'suspended'  => false,
+                    'created'    => time(),
+                    'created_by' => 'import',
+                    'auto'       => true,
+                ];
+                $added[] = $u;
+            }
+            return $added;
+        });
+        foreach ($added as $u) {
+            $this->audit->record('import', $u, true, "Found WHM reseller $u and listed it as a WHM reseller.");
+        }
+        return $added;
+    }
+
     // ------------------------------------------------------------------ create
 
     public function create(Request $in): string
@@ -130,7 +182,7 @@ final class Service
             $user = Validate::username($in->post('user'));
             $this->mustManage($hz, $user);
             if (!$hz->isManaged($user)) {
-                throw new UserError("$user is a plain WHM reseller. Give it a type first (Manage).");
+                throw new UserError("$user is not listed yet. Reload the page and try again.");
             }
             $rec    = $hz->record($user);
             $tier   = (string)$rec['tier'];
@@ -148,6 +200,7 @@ final class Service
             $state['resellers'][$user]['limits']     = $limits;
             $state['resellers'][$user]['acl']        = $acl !== '' ? $acl : $current;
             $state['resellers'][$user]['owner_mode'] = $owner;
+            unset($state['resellers'][$user]['auto']);
             return "Saved $user.";
         });
     }
@@ -159,8 +212,10 @@ final class Service
     {
         return [
             'whm>master'   => ['to' => 'master', 'who' => 'root,alpha'],
+            'whm>alpha'    => ['to' => 'alpha', 'who' => 'root'],
             'master>alpha' => ['to' => 'alpha', 'who' => 'root'],
             'alpha>master' => ['to' => 'master', 'who' => 'root'],
+            'alpha>whm'    => ['to' => 'whm', 'who' => 'root'],
             'master>whm'   => ['to' => 'whm', 'who' => 'root,alpha'],
         ];
     }
@@ -227,6 +282,7 @@ final class Service
                 'owner_mode' => (string)($rec['owner_mode'] ?? 'self'),
                 'suspended'  => !empty($rec['suspended']),
             ]);
+            unset($state['resellers'][$user]['auto']);
             $msg = "$user is now a " . Hierarchy::TIER_NAMES[$to] . ' reseller.';
             if ($moved) {
                 $msg .= ' Moved up to ' . ($newParent === 'root' ? 'root' : $newParent) . ': ' . implode(', ', $moved) . '.';

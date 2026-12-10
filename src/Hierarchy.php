@@ -6,9 +6,8 @@ namespace GenHost\Reseller;
 /**
  * The reseller tree: root > Alpha > Master > WHM reseller > cPanel accounts.
  *
- * Only Alpha and Master resellers, and the WHM resellers placed under them,
- * are in the plugin's state. Any other WHM reseller counts as a plain
- * reseller directly under root.
+ * Every reseller is in the plugin's state. WHM resellers made outside the
+ * plugin are added on the next page load (Service::importUnmanaged).
  */
 final class Hierarchy
 {
