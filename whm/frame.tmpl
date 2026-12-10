@@ -1,0 +1,19 @@
+[%
+USE Whostmgr;
+WRAPPER 'master_templates/master.tmpl'
+    header = 'GenHost Reseller Manager',
+    skipheader = 1,
+    theme = 'bootstrap';
+%]
+<iframe id="ghr-frame" src="app.cgi" title="GenHost Reseller Manager" style="width:100%;min-height:780px;border:0"></iframe>
+<script>
+(function () {
+    var f = document.getElementById('ghr-frame');
+    function fit() {
+        try { f.style.height = (f.contentWindow.document.documentElement.scrollHeight + 20) + 'px'; } catch (e) {}
+    }
+    f.addEventListener('load', fit);
+    setInterval(fit, 1000);
+})();
+</script>
+[% END %]
