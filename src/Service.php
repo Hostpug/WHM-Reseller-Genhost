@@ -407,7 +407,7 @@ final class Service
     /** @param array<string,mixed> $state */
     private function hierarchy(array $state): Hierarchy
     {
-        $this->api->forget();
+        $this->api->forget(true);
         return new Hierarchy(Snapshot::build($this->api, $state));
     }
 

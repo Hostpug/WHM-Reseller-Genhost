@@ -39,7 +39,10 @@ final class App
                 return View::message('Account suspended', 'Your reseller account is suspended.');
             }
 
-            $api   = new WhmApi();
+            $api   = new WhmApi($store->dir() . '/cache');
+            if ($req->get('refresh') === '1') {
+                $api->forget(true);
+            }
             $audit = new Audit($store->dir(), $user, $ip);
             $csrf  = new Csrf(Csrf::loadSecret($store->dir()), $user, $session);
             $svc   = new Service($api, $store, $audit, $user, $isRoot, $tier);
@@ -71,7 +74,10 @@ final class App
                 }
             }
 
-            $api->forget();
+            if ($req->method === 'POST') {
+                // Something may have changed: read the server again.
+                $api->forget(true);
+            }
             $c          = new Context();
             $c->user    = $user;
             $c->isRoot  = $isRoot;

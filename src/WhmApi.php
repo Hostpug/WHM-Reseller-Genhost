@@ -12,8 +12,23 @@ namespace GenHost\Reseller;
  */
 final class WhmApi
 {
+    /**
+     * Read-only calls kept on disk between page loads, in seconds. These are the
+     * slow part of a page (each whmapi1 run starts a new process). Any change
+     * made through call() empties this cache.
+     */
+    private const DISK_TTL = ['listaccts' => 30, 'listresellers' => 30, 'showbw' => 300];
+
     /** @var array<string,array<string,mixed>> */
     private array $memo = [];
+    private ?string $cacheDir;
+    /** When set, cached() ignores the disk cache (still refills it). */
+    private bool $fresh = false;
+
+    public function __construct(?string $cacheDir = null)
+    {
+        $this->cacheDir = $cacheDir;
+    }
 
     /**
      * @param array<string,scalar> $args
@@ -64,6 +79,9 @@ final class WhmApi
             $reason = trim((string)($meta['reason'] ?? 'unknown error'));
             throw new WhmApiException("$function failed: $reason");
         }
+        if (!isset(self::DISK_TTL[$function])) {
+            $this->clearDisk();
+        }
         $data = $json['data'] ?? [];
         return is_array($data) ? $data : [];
     }
@@ -76,14 +94,48 @@ final class WhmApi
     public function cached(string $function, array $args = []): array
     {
         $key = $function . '?' . http_build_query($args);
-        if (!isset($this->memo[$key])) {
-            $this->memo[$key] = $this->call($function, $args);
+        if (isset($this->memo[$key])) {
+            return $this->memo[$key];
         }
-        return $this->memo[$key];
+        $file = null;
+        if ($this->cacheDir !== null && isset(self::DISK_TTL[$function])) {
+            $file = $this->cacheDir . '/' . $function . '-' . md5($key) . '.json';
+            if (!$this->fresh && is_file($file) && filemtime($file) > time() - self::DISK_TTL[$function]) {
+                $data = json_decode((string)@file_get_contents($file), true);
+                if (is_array($data)) {
+                    return $this->memo[$key] = $data;
+                }
+            }
+        }
+        $data = $this->call($function, $args);
+        if ($file !== null && (is_dir($this->cacheDir) || @mkdir($this->cacheDir, 0700))) {
+            $tmp = $file . '.' . bin2hex(random_bytes(4));
+            if (@file_put_contents($tmp, json_encode($data)) !== false) {
+                @chmod($tmp, 0600);
+                @rename($tmp, $file);
+            }
+        }
+        return $this->memo[$key] = $data;
     }
 
-    public function forget(): void
+    /**
+     * Drops what this request remembered. With $fresh, the next reads also skip
+     * the disk cache: used before checking and making changes, and on Refresh.
+     */
+    public function forget(bool $fresh = false): void
     {
         $this->memo = [];
+        if ($fresh) {
+            $this->fresh = true;
+        }
+    }
+
+    private function clearDisk(): void
+    {
+        if ($this->cacheDir !== null) {
+            foreach ((array)glob($this->cacheDir . '/*.json') as $f) {
+                @unlink((string)$f);
+            }
+        }
     }
 }

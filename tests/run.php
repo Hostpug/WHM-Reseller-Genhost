@@ -180,6 +180,15 @@ check('no second setupreseller for an existing reseller', count(array_filter(cal
     return $c['args']['user'] === 'plainres';
 })) === 0);
 
+echo "Speed\n";
+page('root', ['refresh' => '1']);
+$before = count(fake()['calls']);
+page('root', ['view' => 'list', 'tier' => 'whm']);
+page('root', ['view' => 'list', 'tier' => 'alpha']);
+check('opening more tabs reuses the short cache (no whmapi1 runs)', count(fake()['calls']) === $before, (string)(count(fake()['calls']) - $before) . ' calls');
+page('root', ['refresh' => '1']);
+check('Refresh reads the server again', count(fake()['calls']) > $before);
+
 echo "Pages render\n";
 foreach (['dashboard', 'create', 'settings', 'log', 'list'] as $v) {
     $html = page('root', ['view' => $v, 'tier' => 'master']);

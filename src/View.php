@@ -145,7 +145,25 @@ final class View
             . '<div class="who"><span><b>' . self::h($c->user) . '</b><small>' . self::h($role) . '</small></span>' . self::avatar($c->user, $cls) . '</div></header>'
             . '<nav class="tabs" aria-label="Sections">' . $nav . '</nav>'
             . '<main>' . $head . self::flash($c) . $body . '</main>'
-            . '<footer class="foot"><span>' . self::h(Config::APP_NAME) . '</span><span>Version ' . self::h(Config::VERSION) . '</span></footer>');
+            . '<footer class="foot"><span>' . self::h(Config::APP_NAME) . ' · Version ' . self::h(Config::VERSION) . '</span>'
+            . '<a href="' . self::h(self::refreshUrl($c)) . '">Refresh server data</a></footer>');
+    }
+
+    /** The current page, read fresh from WHM instead of the short cache. */
+    private static function refreshUrl(Context $c): string
+    {
+        $q = [];
+        foreach (['view', 'tier', 'user', 'to'] as $k) {
+            $v = $c->listTier !== '' && $k === 'tier' ? $c->listTier : $c->req->get($k);
+            if ($v !== '') {
+                $q[$k] = $v;
+            }
+        }
+        if ($c->listTier !== '') {
+            $q['view'] = 'list';
+        }
+        $q['refresh'] = '1';
+        return 'app.cgi?' . http_build_query($q);
     }
 
     public static function page(string $title, string $body): string
@@ -284,6 +302,10 @@ select{-webkit-appearance:none;appearance:none;padding-right:36px;background:var
 .opt b{display:block;color:var(--ink);font-weight:600}.opt small{color:var(--mu);font-size:12.5px}
 .det{max-width:420px;color:var(--mu);font-size:13px}
 .solo{max-width:460px;margin:12vh auto;padding:0 20px;text-align:center}.solo .card-b{padding:36px 32px}.solo .ic{margin:0 auto 16px}.solo h1{font-size:20px}.solo p{color:var(--mu);margin:8px 0 0}.solo-f{color:var(--fa);font-size:12px;margin-top:16px}
+.foot a{color:var(--mu);text-decoration:none}.foot a:hover{color:var(--ink);text-decoration:underline}
+.busy:before{content:"";position:fixed;top:0;left:0;height:3px;width:100%;z-index:99;background:linear-gradient(90deg,transparent,var(--brand),transparent);background-size:40% 100%;background-repeat:no-repeat;animation:ghr-load 1s linear infinite}
+.busy main{opacity:.55;transition:opacity .2s .15s;pointer-events:none}.busy .btn.go{pointer-events:none}
+@keyframes ghr-load{from{background-position:-40% 0}to{background-position:140% 0}}
 .foot{max-width:1320px;margin:0 auto;padding:28px 28px 32px;color:var(--fa);font-size:12px;display:flex;justify-content:space-between;gap:12px}
 @media (max-width:1100px){.split{grid-template-columns:1fr}.hide-md{display:none}}
 @media (max-width:760px){.top,.tabs{padding-left:16px;padding-right:16px}main{padding:22px 16px 8px}.who>span{display:none}.grid2{grid-template-columns:1fr}.search,.search input[type=search]{width:100%}.tw{overflow-x:auto}.hide-sm{display:none}}
@@ -294,7 +316,10 @@ CSS;
     {
         return <<<'JS'
 (function(){var d=document;function all(s,r){return Array.prototype.slice.call((r||d).querySelectorAll(s));}
-d.addEventListener('submit',function(e){var m=e.target.getAttribute('data-confirm');if(m&&!window.confirm(m)){e.preventDefault();}});
+var busy=false;function go(){busy=true;d.body.classList.add('busy');setTimeout(function(){busy=false;d.body.classList.remove('busy');},20000);}
+window.addEventListener('pageshow',function(){busy=false;d.body.classList.remove('busy');});
+d.addEventListener('submit',function(e){var m=e.target.getAttribute('data-confirm');if(busy||(m&&!window.confirm(m))){e.preventDefault();return;}go();var b=e.target.querySelector('button[type=submit]');if(b){b.classList.add('go');}});
+d.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('a[href]');if(!a||e.defaultPrevented||e.button!==0||e.ctrlKey||e.metaKey||e.shiftKey||a.target){return;}var h=a.getAttribute('href');if(!h||h.charAt(0)==='#'){return;}if(busy){e.preventDefault();return;}go();},true);
 d.addEventListener('click',function(e){all('details.menu[open]').forEach(function(m){if(!m.contains(e.target)){m.removeAttribute('open');}});});
 d.addEventListener('keydown',function(e){if(e.key==='Escape'){all('details.menu[open]').forEach(function(m){m.removeAttribute('open');});}});
 all('[data-table]').forEach(function(box){var id=box.getAttribute('data-table'),t=d.getElementById(id);if(!t){return;}
