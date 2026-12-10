@@ -24,7 +24,7 @@ function out(int $ok, string $reason, array $data = []): void
 }
 
 $user = $params['user'] ?? ($params['reseller'] ?? '');
-$needUser = !in_array($fn, ['listaccts', 'listresellers', 'showbw'], true);
+$needUser = !in_array($fn, ['listaccts', 'listresellers', 'showbw', 'create_remote_user_transfer_session', 'enqueue_transfer_item', 'start_transfer_session', 'get_transfer_session_state'], true);
 if ($needUser && !isset($db['accounts'][$user])) {
     out(0, "User $user does not exist");
 } else {
@@ -72,6 +72,24 @@ if ($needUser && !isset($db['accounts'][$user])) {
             }
             out(1, 'OK');
             break;
+        case 'create_remote_user_transfer_session':
+            $db['transfer'] = ['host' => $params['host'], 'user' => $params['user'] ?? '', 'state' => 'TRANSFER_INPROGRESS'];
+            out(1, 'OK', ['transfer_session_id' => 'sess123']);
+            break;
+        case 'enqueue_transfer_item':
+            $db['transfer']['localuser'] = $params['localuser'];
+            out(1, 'OK');
+            break;
+        case 'start_transfer_session':
+            out(1, 'OK', ['pid' => 4242]);
+            break;
+        case 'get_transfer_session_state':
+            $st = $db['transfer_state'] ?? 'TRANSFER_INPROGRESS';
+            if ($st === 'COMPLETED' && !isset($db['accounts'][$db['transfer']['localuser']])) {
+                $db['accounts'][$db['transfer']['localuser']] = ['owner' => 'root', 'suspended' => 0, 'disk' => 50];
+            }
+            out(1, 'OK', ['state_name' => $st]);
+            break;
         case 'setacls':
         case 'setresellerlimits':
             out(1, 'OK');
@@ -81,3 +99,13 @@ if ($needUser && !isset($db['accounts'][$user])) {
     }
 }
 file_put_contents($dbFile, json_encode($db, JSON_PRETTY_PRINT));
+// Keep the fake /etc/trueuserowners in step, as cPanel does.
+$owners = getenv('GHR_TRUEUSEROWNERS');
+if (is_string($owners) && $owners !== '') {
+    $lines = '';
+    foreach ($db['accounts'] as $u => $a) {
+        $lines .= "$u: {$a['owner']}
+";
+    }
+    file_put_contents($owners, $lines);
+}

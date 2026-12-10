@@ -65,6 +65,29 @@ final class Service
                     $target = '-';
                     $msg    = $this->saveSettings($in);
                     break;
+                case 'move_account':
+                    $target = $in->post('account');
+                    $msg    = $this->moveAccount($in->post('account'), $in->post('to'));
+                    break;
+                case 'move_reseller':
+                    $msg = $this->moveReseller($in->post('user'), $in->post('parent'));
+                    break;
+                case 'backup':
+                    $target = $in->post('account');
+                    $msg    = $this->requestBackup($in->post('account'));
+                    break;
+                case 'restore':
+                    $target = $in->post('id');
+                    $msg    = $this->requestRestore($in->post('id'));
+                    break;
+                case 'backup_delete':
+                    $target = $in->post('id');
+                    $msg    = $this->deleteBackup($in->post('id'));
+                    break;
+                case 'transfer':
+                    $target = $in->post('local_user') !== '' ? $in->post('local_user') : $in->post('remote_user');
+                    $msg    = $this->startTransfer($in);
+                    break;
                 default:
                     throw new UserError('Unknown action.');
             }
@@ -201,6 +224,13 @@ final class Service
             $state['resellers'][$user]['acl']        = $acl !== '' ? $acl : $current;
             $state['resellers'][$user]['owner_mode'] = $owner;
             unset($state['resellers'][$user]['auto']);
+            // Extra tools are granted by root only, and only to Alpha and Master resellers.
+            if ($this->isRoot && in_array($tier, ['alpha', 'master'], true)) {
+                $state['resellers'][$user]['perms'] = [
+                    'backup'   => $in->post('perm_backup') === '1',
+                    'transfer' => $in->post('perm_transfer') === '1',
+                ];
+            }
             return "Saved $user.";
         });
     }
@@ -392,13 +422,343 @@ final class Service
                     throw new UserError("ACL list $default grants root access (\"all\").");
                 }
             }
+            $days = Validate::limit($in->post('backup_retention_days', '7'), 'Days to keep backups');
+            $keep = Validate::limit($in->post('backup_max_per_account', '3'), 'Backups kept per account');
+            if ($days === null || $days < 1 || $days > 90) {
+                throw new UserError('Keep backups for 1 to 90 days.');
+            }
+            if ($keep === null || $keep < 1 || $keep > 10) {
+                throw new UserError('Keep 1 to 10 backups per account.');
+            }
             $state['settings'] = [
                 'default_acl'   => $default,
                 'allowed_acls'  => array_values(array_unique($allowed)),
                 'deny_root_acl' => $deny,
                 'default_owner' => Validate::owner($in->post('default_owner', 'self')),
+                'backup_retention_days'  => $days,
+                'backup_max_per_account' => $keep,
             ];
             return 'Settings saved.';
+        });
+    }
+
+    // ------------------------------------------------------------- permissions
+
+    /** Root has every tool; Alpha and Master resellers only what root granted. */
+    public static function can(array $state, string $actor, bool $isRoot, string $perm): bool
+    {
+        return $isRoot || !empty($state['resellers'][$actor]['perms'][$perm]);
+    }
+
+    private function mustHave(string $perm, string $label): void
+    {
+        if (!self::can($this->store->load(), $this->actor, $this->isRoot, $perm)) {
+            throw new UserError("You do not have permission to use $label. Ask your provider.");
+        }
+    }
+
+    /** Resellers an account may be given to by the logged-in user. @return string[] */
+    public function ownerChoices(Hierarchy $hz): array
+    {
+        return self::ownerChoicesFor($hz, $this->actor, $this->isRoot);
+    }
+
+    /** @return string[] */
+    public static function ownerChoicesFor(Hierarchy $hz, string $actor, bool $isRoot): array
+    {
+        $snap = $hz->snapshot();
+        $out  = $isRoot ? ['root'] : [$actor];
+        $pool = $isRoot ? array_keys($snap->resellers) : $hz->subtree($actor);
+        foreach ($pool as $r) {
+            $r = (string)$r;
+            if (isset($snap->resellers[$r]) && !in_array($r, $out, true)) {
+                $out[] = $r;
+            }
+        }
+        return $out;
+    }
+
+    // ------------------------------------------------------------------ moving
+
+    /** Gives a cPanel account to another reseller in the user's branch. */
+    public function moveAccount(string $account, string $to): string
+    {
+        return $this->store->transaction(function (array &$state) use ($account, $to) {
+            $hz   = $this->hierarchy($state);
+            $snap = $hz->snapshot();
+            $acct = Validate::username($account);
+            if (!isset($snap->accounts[$acct])) {
+                throw new UserError("There is no account named $acct.");
+            }
+            if (isset($snap->resellers[$acct])) {
+                throw new UserError("$acct is a reseller. Use “Move a reseller” instead.");
+            }
+            if (!$hz->accountInScope($this->actor, $this->isRoot, $acct)) {
+                throw new UserError("You do not manage the account $acct.");
+            }
+            $to = $to === 'root' ? 'root' : Validate::username($to);
+            if (!in_array($to, $this->ownerChoices($hz), true)) {
+                throw new UserError("$to is not a reseller in your branch.");
+            }
+            $from = $snap->accounts[$acct]['owner'];
+            if ($from === $to) {
+                throw new UserError("$acct already belongs to $to.");
+            }
+            if (!$this->isRoot) {
+                $err = $hz->capacityError($to, 1, $snap->accounts[$acct]['disk_mb'], $acct, 0, 0, $snap->bw[$acct] ?? 0.0);
+                if ($err !== null) {
+                    throw new UserError($err);
+                }
+            }
+            $this->api->call('modifyacct', ['user' => $acct, 'owner' => $to]);
+            return "Moved $acct from $from to $to.";
+        });
+    }
+
+    /** Places a reseller, with its whole branch, under another parent. */
+    public function moveReseller(string $user, string $parent): string
+    {
+        return $this->store->transaction(function (array &$state) use ($user, $parent) {
+            $hz   = $this->hierarchy($state);
+            $user = Validate::username($user);
+            $this->mustManage($hz, $user);
+            if (!$hz->isManaged($user)) {
+                throw new UserError("$user is not listed yet. Reload the page and try again.");
+            }
+            $tier   = (string)$hz->tier($user);
+            $parent = $this->checkParent($hz, $tier, $parent);
+            if ($parent === $user || ($parent !== 'root' && $hz->isDescendantOf($parent, $user))) {
+                throw new UserError('A reseller cannot be placed under itself or under its own branch.');
+            }
+            $old = $hz->parent($user);
+            if ($old === $parent) {
+                throw new UserError("$user is already under $parent.");
+            }
+            $rec = $hz->record($user);
+            $this->checkAgainstParents($hz, $state, $parent, $tier, (array)($rec['limits'] ?? []), null, $user);
+            if (!$this->isRoot) {
+                $err = $hz->branchFitError($user, $parent);
+                if ($err !== null) {
+                    throw new UserError($err);
+                }
+            }
+            if (($rec['owner_mode'] ?? '') === 'parent') {
+                $this->api->call('modifyacct', ['user' => $user, 'owner' => $parent]);
+            }
+            $state['resellers'][$user]['parent'] = $parent;
+            return "Moved $user (and its branch) from $old to $parent.";
+        });
+    }
+
+    // ----------------------------------------------------------------- backups
+
+    /** May the user see (download, restore, delete) this backup? */
+    public static function canSeeBackup(Hierarchy $hz, array $job, string $actor, bool $isRoot): bool
+    {
+        if ($isRoot) {
+            return true;
+        }
+        $acct = (string)($job['account'] ?? '');
+        if (isset($hz->snapshot()->accounts[$acct])) {
+            return $acct === $actor || $hz->accountInScope($actor, false, $acct);
+        }
+        // The account is gone: the person who made the backup, or anyone above them.
+        $by = (string)($job['actor'] ?? '');
+        return $by === $actor || ($hz->isManaged($by) && $hz->isDescendantOf($by, $actor));
+    }
+
+    public function requestBackup(string $account): string
+    {
+        $this->mustHave('backup', 'backups');
+        $hz   = $this->hierarchy($this->store->load());
+        $acct = Validate::username($account);
+        if (!isset($hz->snapshot()->accounts[$acct])) {
+            throw new UserError("There is no account named $acct.");
+        }
+        if ($acct !== $this->actor && !$hz->accountInScope($this->actor, $this->isRoot, $acct)) {
+            throw new UserError("You do not manage the account $acct.");
+        }
+        $jobs = new Jobs($this->store->dir());
+        if ($jobs->activeCount($acct) > 0) {
+            throw new UserError("A backup or restore of $acct is already in progress.");
+        }
+        if (!$this->isRoot && $jobs->activeCount(null, $this->actor) >= 3) {
+            throw new UserError('You already have 3 jobs waiting. Try again when one has finished.');
+        }
+        $jobs->create(['type' => 'backup', 'account' => $acct, 'actor' => $this->actor, 'actor_is_root' => $this->isRoot]);
+        Jobs::kick();
+        return "Backup of $acct started. It usually takes a few minutes; this page shows when it is ready.";
+    }
+
+    public function requestRestore(string $id): string
+    {
+        $this->mustHave('backup', 'backups');
+        $jobs   = new Jobs($this->store->dir());
+        $backup = $jobs->get($id);
+        if ($backup === null || ($backup['type'] ?? '') !== 'backup' || Jobs::archivePath($backup) === null) {
+            throw new UserError('That backup does not exist.');
+        }
+        $hz = $this->hierarchy($this->store->load());
+        if (!self::canSeeBackup($hz, $backup, $this->actor, $this->isRoot)) {
+            throw new UserError('That backup does not exist.');
+        }
+        $acct = (string)$backup['account'];
+        if ($jobs->activeCount($acct) > 0) {
+            throw new UserError("A backup or restore of $acct is already in progress.");
+        }
+        if (!$this->isRoot && !isset($hz->snapshot()->accounts[$acct])) {
+            $err = $hz->capacityError($this->actor, 1, 0.0);
+            if ($err !== null) {
+                throw new UserError($err);
+            }
+        }
+        $jobs->create(['type' => 'restore', 'account' => $acct, 'backup' => $backup['id'], 'actor' => $this->actor, 'actor_is_root' => $this->isRoot]);
+        Jobs::kick();
+        return "Restore of $acct started. The account's current files and settings will be replaced.";
+    }
+
+    public function deleteBackup(string $id): string
+    {
+        $this->mustHave('backup', 'backups');
+        $jobs   = new Jobs($this->store->dir());
+        $backup = $jobs->get($id);
+        if ($backup === null || ($backup['type'] ?? '') !== 'backup') {
+            throw new UserError('That backup does not exist.');
+        }
+        $hz = $this->hierarchy($this->store->load());
+        if (!self::canSeeBackup($hz, $backup, $this->actor, $this->isRoot)) {
+            throw new UserError('That backup does not exist.');
+        }
+        if (in_array($backup['status'], Jobs::ACTIVE, true)) {
+            throw new UserError('That backup is still running.');
+        }
+        foreach ($jobs->all('restore') as $r) {
+            if (($r['backup'] ?? '') === $id && in_array($r['status'], Jobs::ACTIVE, true)) {
+                throw new UserError('That backup is being restored right now.');
+            }
+        }
+        $jobs->delete($id);
+        return 'Deleted the backup of ' . $backup['account'] . '.';
+    }
+
+    // --------------------------------------------------------------- transfers
+
+    /**
+     * Copies one cPanel account from another cPanel server, signing in there as
+     * that account. WHM's Transfer Tool does the work (restricted restore for
+     * resellers); the background job gives the account to the chosen owner.
+     */
+    public function startTransfer(Request $in): string
+    {
+        $this->mustHave('transfer', 'transfers');
+        $host   = Validate::host($in->post('host'), $this->isRoot);
+        $remote = Validate::username($in->post('remote_user'));
+        $local  = $in->post('local_user') !== '' ? Validate::username($in->post('local_user')) : $remote;
+        $pass   = Validate::password($in->post('password'));
+
+        $hz    = $this->hierarchy($this->store->load());
+        $owner = $in->post('owner', $this->isRoot ? 'root' : $this->actor);
+        $owner = $owner === 'root' ? 'root' : Validate::username($owner);
+        if (!in_array($owner, $this->ownerChoices($hz), true)) {
+            throw new UserError("$owner is not a reseller in your branch.");
+        }
+        if (isset($hz->snapshot()->accounts[$local]) || Jobs::accountExists($local)) {
+            throw new UserError("An account named $local already exists on this server. Choose another local username.");
+        }
+        if (!$this->isRoot) {
+            $err = $hz->capacityError($owner, 1, 0.0);
+            if ($err !== null) {
+                throw new UserError($err);
+            }
+        }
+        $jobs = new Jobs($this->store->dir());
+        if (!$this->isRoot && $jobs->activeCount(null, $this->actor) >= 3) {
+            throw new UserError('You already have 3 jobs running. Try again when one has finished.');
+        }
+
+        $local_api = new LocalApi($this->api);
+        $session   = (string)($local_api->call('create_remote_user_transfer_session', [
+            'host'                 => $this->isRoot ? $host : Validate::publicIp($host),
+            'user'                 => $remote,
+            'password'             => $pass,
+            'unrestricted_restore' => $this->isRoot ? 1 : 0,
+        ])['transfer_session_id'] ?? '');
+        unset($pass);
+        if (!preg_match('/^[A-Za-z0-9_.:-]{1,128}$/', $session)) {
+            throw new WhmApiException('WHM did not return a transfer session.');
+        }
+        $this->api->call('enqueue_transfer_item', [
+            'transfer_session_id' => $session,
+            'module'              => 'AccountRemoteUser',
+            'user'                => $remote,
+            'localuser'           => $local,
+        ]);
+        $this->api->call('start_transfer_session', ['transfer_session_id' => $session]);
+        $jobs->create([
+            'type'        => 'transfer',
+            'status'      => 'running',
+            'started'     => time(),
+            'account'     => $local,
+            'remote_user' => $remote,
+            'host'        => $host,
+            'owner'       => $owner,
+            'session'     => $session,
+            'actor'       => $this->actor,
+            'message'     => 'Transfer started.',
+        ]);
+        return "Transfer of $remote from $host started as $local. This page shows its progress.";
+    }
+
+    // ---------------------------------------------------------------- packages
+
+    /**
+     * Makes a freshly created account a reseller because its package says so.
+     * Runs as the account's creator: the same rights and limits apply as if
+     * that person had used the form.
+     *
+     * @param array<string,string> $ext package values (PackageExt::readPlan)
+     */
+    public function applyPackage(string $user, array $ext): string
+    {
+        $fields = PackageExt::toFields($ext);
+        return $this->store->transaction(function (array &$state) use ($user, $fields) {
+            $hz   = $this->hierarchy($state);
+            $snap = $hz->snapshot();
+            $user = Validate::username($user);
+            $tier = Validate::tier($fields['tier']);
+            if ($hz->isManaged($user)) {
+                return "$user is already a reseller.";
+            }
+            if (!isset($snap->accounts[$user])) {
+                throw new UserError("There is no account named $user.");
+            }
+            if (!in_array($tier, self::CREATABLE[$this->actorTier] ?? [], true)) {
+                throw new UserError("{$this->actor} cannot create " . Hierarchy::TIER_NAMES[$tier] . ' resellers.');
+            }
+            if ($user !== $this->actor && !$hz->accountInScope($this->actor, $this->isRoot, $user)) {
+                throw new UserError("{$this->actor} does not manage $user.");
+            }
+            $parent = $this->isRoot ? 'root' : $this->actor;
+            if (!in_array($parent === 'root' ? 'root' : (string)$hz->tier($parent), Hierarchy::PARENT_TIERS[$tier], true)) {
+                throw new UserError('A ' . Hierarchy::TIER_NAMES[$tier] . " reseller cannot sit under $parent.");
+            }
+            $req    = new Request('POST', [], $fields);
+            $limits = $this->readLimits($tier, $req);
+            $acl    = $this->checkAcl($this->isRoot ? $fields['acl'] : '', $state, true);
+            $this->checkAgainstParents($hz, $state, $parent, $tier, $limits, $tier, null);
+            $this->applyToWhm($snap, $user, $limits, $acl, 'keep', $parent, !isset($snap->resellers[$user]));
+            $owner = $snap->accounts[$user]['owner'];
+            $state['resellers'][$user] = [
+                'tier'       => $tier,
+                'parent'     => $parent,
+                'limits'     => $limits,
+                'acl'        => $acl,
+                'owner_mode' => $owner === $user ? 'self' : ($owner === $parent ? 'parent' : 'root'),
+                'suspended'  => false,
+                'created'    => time(),
+                'created_by' => $this->actor . ' (package)',
+            ];
+            return "$user is now a " . Hierarchy::TIER_NAMES[$tier] . ' reseller (from its package).';
         });
     }
 

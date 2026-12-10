@@ -1,0 +1,24 @@
+#!/usr/local/cpanel/3rdparty/bin/php -q
+<?php
+// GenHost Reseller Manager: WHM hook script. Registered with
+//   /usr/local/cpanel/bin/manage_hooks add script /usr/local/cpanel/3rdparty/bin/genhost-reseller-hook
+// which reads the list of events from --describe. WHM passes each event as JSON on STDIN.
+declare(strict_types=1);
+
+require '/usr/local/genhost-reseller/src/bootstrap.php';
+
+use GenHost\Reseller\Hooks;
+
+$args = array_slice($argv, 1);
+if (in_array('--describe', $args, true)) {
+    echo json_encode(Hooks::describe()), "\n";
+    exit(0);
+}
+$mode = '';
+foreach ($args as $a) {
+    if (preg_match('/^--([a-z-]{3,32})$/', $a, $m)) {
+        $mode = $m[1];
+    }
+}
+$input = (string)stream_get_contents(STDIN, 1048576);
+echo Hooks::run($mode, $input), "\n";

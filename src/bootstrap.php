@@ -11,6 +11,6 @@ if (PHP_VERSION_ID < 70400) {
     exit(1);
 }
 
-foreach (['Config', 'Errors', 'Request', 'Response', 'Validate', 'Acl', 'WhmApi', 'Store', 'Audit', 'Csrf', 'Snapshot', 'Hierarchy', 'Service', 'View', 'App'] as $file) {
+foreach (['Config', 'Errors', 'Request', 'Response', 'Validate', 'Acl', 'WhmApi', 'Store', 'Audit', 'Csrf', 'Snapshot', 'Hierarchy', 'PackageExt', 'Jobs', 'LocalApi', 'Collector', 'Service', 'Hooks', 'ViewTools', 'View', 'App'] as $file) {
     require_once __DIR__ . '/' . $file . '.php';
 }

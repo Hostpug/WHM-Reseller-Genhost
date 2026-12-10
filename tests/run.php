@@ -6,7 +6,12 @@ declare(strict_types=1);
 use GenHost\Reseller\App;
 use GenHost\Reseller\Audit;
 use GenHost\Reseller\Csrf;
+use GenHost\Reseller\Collector;
+use GenHost\Reseller\Hooks;
+use GenHost\Reseller\Jobs;
 use GenHost\Reseller\Request;
+use GenHost\Reseller\Store;
+use GenHost\Reseller\WhmApi;
 
 $root = sys_get_temp_dir() . '/ghr-test-' . bin2hex(random_bytes(4));
 mkdir("$root/data", 0700, true);
@@ -38,6 +43,20 @@ putenv("GHR_ACL_DIR=$root/acllists");
 putenv("GHR_RESELLERS_FILE=$root/resellers");
 putenv("GHR_FAKE_DB=$root/fake.json");
 putenv('GHR_WHMAPI_CMD=' . json_encode([PHP_BINARY, __DIR__ . '/fake_whmapi1.php']));
+putenv('GHR_SCRIPT_CMD=' . json_encode([PHP_BINARY, __DIR__ . '/fake_script.php']));
+putenv("GHR_TRUEUSEROWNERS=$root/trueuserowners");
+putenv("GHR_BACKUP_DIR=$root/backups");
+putenv("GHR_PACKAGE_DIR=$root/packages");
+putenv("GHR_LOADAVG=$root/loadavg");
+putenv('GHR_NO_KICK=1');
+putenv('GHR_LOCALAPI_VIA_CLI=1');
+mkdir("$root/packages");
+file_put_contents("$root/loadavg", "0.52 0.40 0.30 1/200 999\n");
+$owners = '';
+foreach ($accounts as $u => $o) {
+    $owners .= "$u: $o\n";
+}
+file_put_contents("$root/trueuserowners", $owners);
 
 require __DIR__ . '/../src/bootstrap.php';
 
@@ -189,8 +208,180 @@ check('opening more tabs reuses the short cache (no whmapi1 runs)', count(fake()
 page('root', ['refresh' => '1']);
 check('Refresh reads the server again', count(fake()['calls']) > $before);
 
+// --------------------------------------------------------------- stage 2-4
+function hook(string $mode, array $data): string
+{
+    return Hooks::run($mode, (string)json_encode(['context' => ['category' => 'Whostmgr'], 'data' => $data]));
+}
+function setState(callable $fn): void
+{
+    (new Store(getenv('GHR_DATA_DIR')))->transaction($fn);
+}
+function setLimit(string $u, string $k, $v): void
+{
+    setState(function (array &$s) use ($u, $k, $v) {
+        $s['resellers'][$u]['limits'][$k] = $v;
+    });
+}
+function grant(string $u, string $perm): void
+{
+    setState(function (array &$s) use ($u, $perm) {
+        $s['resellers'][$u]['perms'][$perm] = true;
+    });
+}
+function addAccount(string $u, string $owner): void
+{
+    $db = fake();
+    $db['accounts'][$u] = ['owner' => $owner, 'suspended' => 0, 'disk' => 100];
+    file_put_contents(getenv('GHR_FAKE_DB'), json_encode($db));
+    $lines = '';
+    foreach ($db['accounts'] as $n => $a) {
+        $lines .= "$n: {$a['owner']}\n";
+    }
+    file_put_contents(getenv('GHR_TRUEUSEROWNERS'), $lines);
+}
+function runJobs(): void
+{
+    $dir = getenv('GHR_DATA_DIR');
+    (new Jobs($dir))->run(new Store($dir), new WhmApi($dir . '/cache'));
+}
+function lastJob(string $type): array
+{
+    return (new Jobs(getenv('GHR_DATA_DIR')))->all($type)[0] ?? [];
+}
+function download(string $user, string $id): array
+{
+    ob_start();
+    $ok = App::download(new Request('GET', ['view' => 'download', 'id' => $id], []), $user);
+    return [$ok, (string)ob_get_clean()];
+}
+$data = getenv('GHR_DATA_DIR');
+page('root', ['refresh' => '1']);
+
+echo "WHM hooks\n";
+$d = Hooks::describe();
+check('hooks cover create, modify, remove, package change and package save', count($d) === 7);
+check('the limit checks are blocking hooks', count(array_filter($d, function ($h) {
+    return !empty($h['blocking']);
+})) === 3);
+setLimit('alpha1', 'cpanel_limit', 3);
+check('WHM create is blocked when an Alpha above is full', strpos(hook('create-pre', ['user' => 'newbie', 'owner' => 'whm1', 'password' => 'Secret123!']), '0 BAILOUT') === 0);
+$keys = (string)@file_get_contents("$data/hook-keys.log");
+check('hook log keeps key names only, never values', strpos($keys, 'password') !== false && strpos($keys, 'Secret123!') === false);
+check('accounts created for root are not limited', hook('create-pre', ['user' => 'x1', 'owner' => 'root']) === '1 OK');
+check('moving an account inside the same full branch is allowed', hook('modify-pre', ['user' => 'cust1', 'owner' => 'alpha1']) === '1 OK');
+check('moving an outside account into a full branch is blocked', strpos(hook('modify-pre', ['user' => 'outcust', 'owner' => 'whm1']), '0 BAILOUT') === 0);
+setLimit('alpha1', 'cpanel_limit', 10);
+check('WHM create is allowed when there is room', hook('create-pre', ['user' => 'newbie', 'owner' => 'whm1']) === '1 OK');
+check('a broken hook input never blocks WHM', strpos(Hooks::run('create-pre', '{not json'), '1') === 0);
+check('package form: an unknown reseller type is refused', strpos(hook('package-verify', ['ghr_tier' => 'god']), '0 BAILOUT') === 0);
+check('package form: a bad limit is refused', strpos(hook('package-verify', ['ghr_tier' => 'whm', 'ghr_disk_mb' => '5; rm -rf /']), '0 BAILOUT') === 0);
+check('package form: valid values pass', hook('package-verify', ['ghr_tier' => 'master', 'ghr_cpanel_limit' => '5']) === '1 OK');
+file_put_contents("$root/packages/alpha1_master", "QUOTA=1000\n_PACKAGE_EXTENSIONS=genhost_reseller\nghr_tier=master\nghr_cpanel_limit=3\nghr_whm_limit=1\nghr_master_limit=\nghr_disk_mb=1000\nghr_bw_mb=1000\nghr_oversell_disk=0\nghr_oversell_bw=0\nghr_acl=\n");
+addAccount('newmaster', 'alpha1');
+hook('create-post', ['user' => 'newmaster', 'plan' => 'alpha1_master']);
+$nm = state()['resellers']['newmaster'] ?? [];
+check('a package with a reseller type makes the new account a Master under its creator', ($nm['tier'] ?? '') === 'master' && ($nm['parent'] ?? '') === 'alpha1' && ($nm['limits']['cpanel_limit'] ?? null) === 3);
+check('package rights are checked: a Master package needs Master room', strpos(hook('create-pre', ['user' => 'm2', 'owner' => 'alpha1', 'plan' => 'alpha1_master']), '0 BAILOUT') === 0);
+file_put_contents("$root/packages/../evil", "x");
+check('package names cannot leave the packages folder', \GenHost\Reseller\PackageExt::readPlan('../evil') === null);
+check('the package extension is written for WHM', is_file("$root/packages/extensions/genhost_reseller") && strpos((string)@file_get_contents("$root/packages/extensions/genhost_reseller.tt2"), "'alpha1'") !== false);
+hook('remove-post', ['user' => 'newmaster']);
+check('removing an account in WHM removes it from the hierarchy', !isset(state()['resellers']['newmaster']));
+$db = fake();
+unset($db['accounts']['newmaster']);
+file_put_contents(getenv('GHR_FAKE_DB'), json_encode($db));
+
+echo "History and charts\n";
+$store = new Store($data);
+Collector::run($store, new WhmApi("$data/cache"));
+Collector::run($store, new WhmApi("$data/cache"));
+$usage = json_decode((string)file_get_contents("$data/usage.json"), true);
+check('the background job saves usage figures', isset($usage['accounts']['alpha1']));
+check('the server history has points', count(Collector::serverHistory($data, 1)) >= 2);
+check('a branch has a daily figure', count(Collector::branchHistory($data, 'alpha1', 30)) === 1);
+check('the root dashboard draws charts', strpos(page('root'), '<svg viewBox') !== false);
+check('an Alpha sees its branch history', strpos(page('alpha1'), 'Branch history') !== false);
+
+echo "Moving accounts\n";
+expectOk('alpha1 gives cust3 to whm1', submit('alpha1', ['action' => 'move_account', 'account' => 'cust3', 'to' => 'whm1']));
+check('cust3 is now owned by whm1', fake()['accounts']['cust3']['owner'] === 'whm1');
+expectErr('alpha1 cannot give an account outside its branch', submit('alpha1', ['action' => 'move_account', 'account' => 'cust3', 'to' => 'outsider']), 'not a reseller in your branch');
+expectErr('alpha1 cannot take an account it does not manage', submit('alpha1', ['action' => 'move_account', 'account' => 'outcust', 'to' => 'whm1']), 'do not manage');
+expectErr('resellers are moved with "Move a reseller"', submit('alpha1', ['action' => 'move_account', 'account' => 'whm1', 'to' => 'alpha1']), 'Move a reseller');
+setLimit('alpha1', 'cpanel_limit', 1);
+expectErr('a full branch cannot take more accounts', submit('plainres', ['action' => 'move_account', 'account' => 'cust3', 'to' => 'plainres']), 'do not manage');
+setLimit('alpha1', 'cpanel_limit', 10);
+expectErr('only root can move a reseller to the top', submit('alpha1', ['action' => 'move_reseller', 'user' => 'whm1', 'parent' => 'root']), 'root');
+expectOk('root moves whm1 under plainres', submit('root', ['action' => 'move_reseller', 'user' => 'whm1', 'parent' => 'plainres']));
+check('whm1 now sits under plainres', (state()['resellers']['whm1']['parent'] ?? '') === 'plainres');
+expectOk('root moves whm1 back', submit('root', ['action' => 'move_reseller', 'user' => 'whm1', 'parent' => 'alpha1']));
+
+echo "Backups\n";
+expectErr('no backups without permission', submit('alpha1', ['action' => 'backup', 'account' => 'cust2']), 'permission');
+grant('alpha1', 'backup');
+expectErr('cannot back up an account outside the branch', submit('alpha1', ['action' => 'backup', 'account' => 'outcust']), 'do not manage');
+expectOk('alpha1 backs up cust2', submit('alpha1', ['action' => 'backup', 'account' => 'cust2']));
+expectErr('one job per account at a time', submit('alpha1', ['action' => 'backup', 'account' => 'cust2']), 'in progress');
+runJobs();
+$b    = lastJob('backup');
+$path = Jobs::archivePath($b);
+check('the backup finished with a checksum', ($b['status'] ?? '') === 'done' && strlen((string)($b['sha256'] ?? '')) === 64 && $path !== null);
+check('backups are kept outside the data the web page serves', $path !== null && strpos($path, "$root/backups/") === 0);
+[$ok, $out] = download('alpha1', (string)$b['id']);
+check('alpha1 downloads its backup', $ok && strpos($out, 'FAKE-BACKUP-cust2') !== false && strpos($out, 'Content-Disposition: attachment; filename="cpmove-cust2-') !== false);
+grant('plainres', 'backup');
+check('another reseller cannot download it', !download('plainres', (string)$b['id'])[0]);
+check('a made-up or path-like id is refused', !download('alpha1', '../../../etc/passwd')[0] && !download('alpha1', 'ffffffffffffffff')[0]);
+expectOk('alpha1 restores cust2', submit('alpha1', ['action' => 'restore', 'id' => (string)$b['id']]));
+runJobs();
+$restore = array_values(array_filter(fake()['calls'], function ($c) {
+    return $c['fn'] === 'restorepkg';
+}));
+$args = end($restore)['args'] ?? [];
+check('the restore ran in restricted mode over the existing account', (lastJob('restore')['status'] ?? '') === 'done' && in_array('--restricted', $args, true) && in_array('--force', $args, true));
+file_put_contents((string)$path, 'TAMPERED');
+expectOk('a restore of a changed file is queued', submit('alpha1', ['action' => 'restore', 'id' => (string)$b['id']]));
+runJobs();
+check('…and refused because the checksum no longer matches', (lastJob('restore')['status'] ?? '') === 'failed' && strpos((string)lastJob('restore')['message'], 'changed') !== false);
+check('the backups page lists it', strpos(page('alpha1', ['view' => 'backups']), 'Backups and restores') !== false);
+expectOk('alpha1 deletes the backup', submit('alpha1', ['action' => 'backup_delete', 'id' => (string)$b['id']]));
+check('the archive is gone', !is_file((string)$path));
+
+echo "Transfers\n";
+expectErr('no transfers without permission', submit('alpha1', ['action' => 'transfer', 'host' => '8.8.8.8', 'remote_user' => 'newsite', 'password' => 'pw']), 'permission');
+grant('alpha1', 'transfer');
+expectErr('resellers cannot reach private addresses', submit('alpha1', ['action' => 'transfer', 'host' => '10.0.0.5', 'remote_user' => 'newsite', 'password' => 'pw']), 'private');
+expectErr('resellers cannot reach this server itself', submit('alpha1', ['action' => 'transfer', 'host' => '127.0.0.1', 'remote_user' => 'newsite', 'password' => 'pw']), 'private');
+expectErr('a hostname with odd characters is refused', submit('alpha1', ['action' => 'transfer', 'host' => 'a.com;id', 'remote_user' => 'newsite', 'password' => 'pw']), 'hostname');
+expectErr('an existing local username is refused', submit('alpha1', ['action' => 'transfer', 'host' => '8.8.8.8', 'remote_user' => 'cust1', 'password' => 'pw']), 'already exists');
+expectErr('cannot give the account outside the branch', submit('alpha1', ['action' => 'transfer', 'host' => '8.8.8.8', 'remote_user' => 'newsite', 'password' => 'pw', 'owner' => 'outsider']), 'branch');
+expectOk('alpha1 starts a transfer', submit('alpha1', ['action' => 'transfer', 'host' => '8.8.8.8', 'remote_user' => 'newsite', 'password' => 'TopSecret!9', 'owner' => 'alpha1']));
+$sess = calls('create_remote_user_transfer_session');
+check('resellers get a restricted restore', (end($sess)['args']['unrestricted_restore'] ?? '') === '0');
+$leak = false;
+$it   = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($data, FilesystemIterator::SKIP_DOTS));
+foreach ($it as $f) {
+    if ($f->isFile() && strpos((string)file_get_contents($f->getPathname()), 'TopSecret!9') !== false) {
+        $leak = true;
+    }
+}
+check('the password is not written anywhere in the data folder', !$leak);
+$db = fake();
+$db['transfer_state'] = 'COMPLETED';
+file_put_contents(getenv('GHR_FAKE_DB'), json_encode($db));
+runJobs();
+check('the finished transfer is given to alpha1', (lastJob('transfer')['status'] ?? '') === 'done' && (fake()['accounts']['newsite']['owner'] ?? '') === 'alpha1');
+check('the transfers page shows it', strpos(page('alpha1', ['view' => 'transfers']), 'newsite') !== false);
+check('master-level pages hide tools that were not granted', strpos(page('plainres'), 'view=transfers') === false);
+
+echo "Settings\n";
+expectErr('backup retention must be 1-90 days', submit('root', ['action' => 'settings', 'allowed_acls' => ['basic'], 'deny_root_acl' => '1', 'default_owner' => 'self', 'backup_retention_days' => '0', 'backup_max_per_account' => '3']), '1 to 90');
+expectOk('backup settings save', submit('root', ['action' => 'settings', 'allowed_acls' => ['basic', 'big'], 'deny_root_acl' => '1', 'default_owner' => 'self', 'backup_retention_days' => '14', 'backup_max_per_account' => '2']));
+check('…and are stored', (state()['settings']['backup_retention_days'] ?? 0) === 14);
+
 echo "Pages render\n";
-foreach (['dashboard', 'create', 'settings', 'log', 'list'] as $v) {
+foreach (['dashboard', 'create', 'settings', 'log', 'list', 'move', 'backups', 'transfers'] as $v) {
     $html = page('root', ['view' => $v, 'tier' => 'master']);
     check("root: $v", strpos($html, 'Something went wrong') === false && strpos($html, '</html>') !== false);
 }
@@ -209,6 +400,10 @@ check('no PHP errors logged', !is_file(getenv('GHR_DATA_DIR') . '/error.log') ||
 $dump = getenv('GHR_DUMP_DIR');
 if (is_string($dump) && $dump !== '' && is_dir($dump)) {
     file_put_contents("$dump/root-dashboard.html", page('root'));
+    file_put_contents("$dump/alpha-backups.html", page('alpha1', ['view' => 'backups']));
+    file_put_contents("$dump/alpha-transfers.html", page('alpha1', ['view' => 'transfers']));
+    file_put_contents("$dump/alpha-move.html", page('alpha1', ['view' => 'move']));
+    file_put_contents("$dump/edit-perms.html", page('root', ['view' => 'edit', 'user' => 'alpha1']));
     file_put_contents("$dump/list-alpha.html", page('root', ['view' => 'list', 'tier' => 'alpha']));
     file_put_contents("$dump/list-whm.html", page('root', ['view' => 'list', 'tier' => 'whm']));
     file_put_contents("$dump/list-master-empty.html", page('root', ['view' => 'list', 'tier' => 'master']));

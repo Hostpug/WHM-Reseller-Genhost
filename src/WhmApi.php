@@ -133,9 +133,15 @@ final class WhmApi
     private function clearDisk(): void
     {
         if ($this->cacheDir !== null) {
-            foreach ((array)glob($this->cacheDir . '/*.json') as $f) {
-                @unlink((string)$f);
-            }
+            self::clearCache($this->cacheDir);
+        }
+    }
+
+    /** Empties the short page cache, e.g. after WHM itself changed an account. */
+    public static function clearCache(string $cacheDir): void
+    {
+        foreach ((array)glob($cacheDir . '/*.json') as $f) {
+            @unlink((string)$f);
         }
     }
 }

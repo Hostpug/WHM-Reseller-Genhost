@@ -19,11 +19,15 @@ final class Context
     public string $dataDir = '';
     /** The list to show after a successful action ('' = dashboard). */
     public string $listTier = '';
+    public bool $canBackup = false;
+    public bool $canTransfer = false;
 }
 
 /** HTML output. Every value from outside passes through h(). */
 final class View
 {
+    use ViewTools;
+
     /** What each reseller type is for, and what it can create. */
     private const TIER_ABOUT = [
         'alpha'  => ['Top-level partner. Runs its own Master and WHM resellers.', ['Master resellers', 'WHM resellers', 'cPanel accounts']],
@@ -72,6 +76,12 @@ final class View
         'list'     => '<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>',
         'lock'     => '<rect x="4.5" y="10.5" width="15" height="10" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/>',
         'key'      => '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3"/>',
+        'archive'  => '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/>',
+        'download' => '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
+        'move'     => '<path d="M5 9l-3 3 3 3M9 5l3-3 3 3M15 19l-3 3-3-3M19 9l3 3-3 3M2 12h20M12 2v20"/>',
+        'globe'    => '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+        'trash'    => '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
+        'restore'  => '<path d="M4 12a8 8 0 1 0 2.4-5.7L4 8.5"/><path d="M4 4v4.5h4.5"/>',
     ];
 
     /** @var array<string,array<string,float|int>> */
@@ -99,6 +109,14 @@ final class View
                 return self::suspend($c, $view === 'suspend');
             case 'accounts':
                 return self::accounts($c);
+            case 'move':
+                return self::movePage($c);
+            case 'backups':
+                return self::backupsPage($c);
+            case 'transfers':
+                return self::transfersPage($c);
+            case 'download':
+                return self::notAllowed($c);
             case 'list':
                 $t = $c->listTier !== '' ? $c->listTier : $c->req->get('tier');
                 return self::listPage($c, $t);
@@ -122,6 +140,13 @@ final class View
         $tabs = [['dashboard', 'app.cgi', 'grid', 'Dashboard']];
         foreach (self::visibleTiers($c) as $t) {
             $tabs[] = ['list-' . $t, 'app.cgi?view=list&amp;tier=' . $t, self::tierIcon($t), Hierarchy::TIER_NAMES[$t] . ' Resellers'];
+        }
+        $tabs[] = ['move', 'app.cgi?view=move', 'move', 'Move accounts'];
+        if ($c->canBackup) {
+            $tabs[] = ['backups', 'app.cgi?view=backups', 'archive', 'Backups'];
+        }
+        if ($c->canTransfer) {
+            $tabs[] = ['transfers', 'app.cgi?view=transfers', 'globe', 'Transfers'];
         }
         if ($c->isRoot) {
             $tabs[] = ['settings', 'app.cgi?view=settings', 'sliders', 'Settings'];
@@ -267,7 +292,7 @@ a.node:hover{border-color:var(--bd2);box-shadow:var(--sh)}.node .av{width:28px;h
 .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 20px}
 .field label{display:block;font-weight:600;color:var(--ink);font-size:13.5px;margin-bottom:6px}.field .opt-t{color:var(--fa);font-weight:500}
 .hint{margin:6px 0 0;color:var(--mu);font-size:12.5px}
-input[type=text],input[type=number],input[type=search],select{width:100%;height:40px;padding:0 12px;border:1px solid var(--bd2);border-radius:8px;background:var(--sf);font:inherit;color:var(--ink);transition:border-color .15s,box-shadow .15s}
+input[type=text],input[type=number],input[type=search],input[type=password],select{width:100%;height:40px;padding:0 12px;border:1px solid var(--bd2);border-radius:8px;background:var(--sf);font:inherit;color:var(--ink);transition:border-color .15s,box-shadow .15s}
 input::placeholder{color:var(--fa)}input:hover,select:hover{border-color:#b8c2cf}
 input:focus,select:focus{outline:none;border-color:var(--navy2);box-shadow:0 0 0 3px rgba(35,39,46,.12)}
 select{-webkit-appearance:none;appearance:none;padding-right:36px;background:var(--sf) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") no-repeat right 12px center/16px}
@@ -302,6 +327,11 @@ select{-webkit-appearance:none;appearance:none;padding-right:36px;background:var
 .opt b{display:block;color:var(--ink);font-weight:600}.opt small{color:var(--mu);font-size:12.5px}
 .det{max-width:420px;color:var(--mu);font-size:13px}
 .solo{max-width:460px;margin:12vh auto;padding:0 20px;text-align:center}.solo .card-b{padding:36px 32px}.solo .ic{margin:0 auto 16px}.solo h1{font-size:20px}.solo p{color:var(--mu);margin:8px 0 0}.solo-f{color:var(--fa);font-size:12px;margin-top:16px}
+.charts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}.chart{border:1px solid var(--ln);border-radius:10px;padding:14px 14px 6px}
+.ch-h{display:flex;justify-content:space-between;align-items:baseline;gap:10px;font-size:13px;font-weight:600;color:var(--mu);margin-bottom:6px}.ch-h b{color:var(--ink);font-size:16px}
+.chart svg{display:block;width:100%;height:auto}.chart text{font-size:11px;fill:#94a3b8;font-family:inherit}.chart .gl{stroke:#eef2f6;stroke-width:1}
+.ch-empty{padding:40px 10px;text-align:center;color:var(--fa);font-size:13px}.acts form{display:inline-flex;margin:0}
+@media (max-width:900px){.charts{grid-template-columns:1fr}}
 .foot a{color:var(--mu);text-decoration:none}.foot a:hover{color:var(--ink);text-decoration:underline}
 .busy:before{content:"";position:fixed;top:0;left:0;height:3px;width:100%;z-index:99;background:linear-gradient(90deg,transparent,var(--brand),transparent);background-size:40% 100%;background-repeat:no-repeat;animation:ghr-load 1s linear infinite}
 .busy main{opacity:.55;transition:opacity .2s .15s;pointer-events:none}.busy .btn.go{pointer-events:none}
@@ -328,6 +358,8 @@ function run(){var s=((q&&q.value)||'').toLowerCase().trim(),n=0;all('tbody tr',
 btns.forEach(function(b){b.addEventListener('click',function(){tier=b.getAttribute('data-tier');btns.forEach(function(x){x.classList.toggle('on',x===b);x.setAttribute('aria-pressed',x===b?'true':'false');});run();});});
 if(q){q.addEventListener('input',run);}});
 all('[data-needs]').forEach(function(b){var c=d.getElementById(b.getAttribute('data-needs'));if(!c){return;}function u(){b.disabled=!c.checked;}c.addEventListener('change',u);u();});
+all('[data-refresh]').forEach(function(el){setTimeout(function(){if(!busy){location.href=el.getAttribute('data-refresh');}},10000);});
+all('#move-res').forEach(function(f){var u=f.querySelector('[name=user]'),p=f.querySelector('[name=parent]');function sync(){var t=u.options[u.selectedIndex].getAttribute('data-tier'),first=null;all('option',p).forEach(function(o){var ok=(' '+o.getAttribute('data-for')+' ').indexOf(' '+t+' ')>-1&&o.value!==u.value;o.disabled=!ok;o.hidden=!ok;if(ok&&!first){first=o;}});if(p.selectedOptions[0]&&p.selectedOptions[0].disabled&&first){p.value=first.value;}}u.addEventListener('change',sync);sync();});
 all('.opt input').forEach(function(i){function u(){i.closest('.opt').classList.toggle('sel',i.checked);}i.addEventListener('change',u);u();});
 })();
 JS;
@@ -534,6 +566,7 @@ JS;
                 . '</div>';
         }
 
+        $body .= $c->isRoot ? self::serverCharts($c) : self::branchCharts($c, $c->user);
         $body .= '<section class="card"><div class="card-h"><div><h2>Hierarchy</h2><p>Who sits under whom. Limits apply to each reseller’s whole branch.</p></div></div>';
         $body .= $scope
             ? '<div class="card-b"><ul class="tree"><li>' . self::treeNode($c, $from, true) . self::treeChildren($c, $from) . '</li></ul></div></section>'
@@ -753,6 +786,9 @@ JS;
             . self::section('Ownership and privileges', '', '<div class="grid2">' . self::ownerRow($c, self::val($c, 'owner', (string)($rec['owner_mode'] ?? 'self')))
                 . self::aclRow($c, self::val($c, 'acl', (string)($rec['acl'] ?? '')), false) . '</div>')
             . self::section('Limits', 'Leave a limit empty for unlimited. Limits cover the reseller’s whole branch.', self::limitRows($c, $tier, $l))
+            . ($c->isRoot && $tier !== 'whm' ? self::section('Extra tools', 'Root decides which tools this reseller may use for its branch.',
+                self::toggle('perm_backup', 'Backups', 'Back up, download and restore accounts in its branch.', $c->refill ? $c->req->post('perm_backup') === '1' : !empty($rec['perms']['backup']))
+                . self::toggle('perm_transfer', 'Transfers', 'Copy accounts in from other cPanel servers.', $c->refill ? $c->req->post('perm_transfer') === '1' : !empty($rec['perms']['transfer']))) : '')
             . '</div>';
 
         $use = '';
@@ -1009,6 +1045,10 @@ JS;
                 . self::aclRow($c, self::val($c, 'default_acl', (string)$s['default_acl']), true, 'default_acl', 'Default ACL list', 'Used when none is chosen.')
                 . self::ownerRow($c, self::val($c, 'default_owner', (string)$s['default_owner']), 'default_owner', 'Default account owner') . '</div>')
             . self::section('ACL lists resellers may give', 'Alpha and Master resellers can only assign the lists ticked here, and only privileges they hold themselves.', $checks)
+            . self::section('Backups', 'Applies to every backup made through the plugin. Archives are kept in a root-only folder outside users’ homes.', '<div class="grid2">'
+                . self::field('backup_retention_days', 'Days to keep backups', '<input type="number" min="1" max="90" id="backup_retention_days" name="backup_retention_days" value="' . self::h(self::val($c, 'backup_retention_days', (string)($s['backup_retention_days'] ?? 7))) . '">', '1 to 90 days.')
+                . self::field('backup_max_per_account', 'Backups kept per account', '<input type="number" min="1" max="10" id="backup_max_per_account" name="backup_max_per_account" value="' . self::h(self::val($c, 'backup_max_per_account', (string)($s['backup_max_per_account'] ?? 3))) . '">', 'Older ones are deleted when a new one finishes.')
+                . '</div>')
             . self::section('Security', '', self::toggle('deny_root_acl', 'Never give root access', 'Refuse any ACL list that includes the “all” privilege, even when root assigns it.', $deny))
             . '<div class="formfoot" style="margin-top:0"><button class="btn pri" type="submit">' . self::icon('ok') . 'Save settings</button></div></div></form>';
         return self::layout($c, 'Settings', $body, ['tab' => 'settings', 'sub' => 'Defaults and safety rules for every reseller.']);

@@ -58,6 +58,45 @@ final class Snapshot
         return $s;
     }
 
+    /**
+     * A quick snapshot from files instead of whmapi1, for WHM hooks, which must
+     * answer fast. Owners come from /etc/trueuserowners; disk and bandwidth from
+     * the figures the background job saves (usage.json).
+     *
+     * @param array<string,mixed> $state
+     */
+    public static function fromFiles(array $state, string $dataDir): self
+    {
+        $s        = new self();
+        $s->state = $state;
+        $usage    = self::readUsage($dataDir);
+        foreach ((array)@file(Config::trueUserOwnersFile(), FILE_IGNORE_NEW_LINES) as $line) {
+            if (!preg_match('/^\s*([a-z0-9][a-z0-9_-]{0,31})\s*:\s*([a-z0-9][a-z0-9_-]{0,31})\s*$/', (string)$line, $m)) {
+                continue;
+            }
+            $s->accounts[$m[1]] = [
+                'user'      => $m[1],
+                'owner'     => $m[2],
+                'domain'    => '',
+                'plan'      => '',
+                'suspended' => false,
+                'disk_mb'   => (float)($usage['accounts'][$m[1]][0] ?? 0),
+            ];
+            $s->bw[$m[1]] = (float)($usage['accounts'][$m[1]][1] ?? 0);
+        }
+        foreach (Acl::resellerNames() as $u) {
+            $s->resellers[$u] = true;
+        }
+        return $s;
+    }
+
+    /** @return array{time?:int,accounts?:array<string,array{0:float,1:float}>} */
+    public static function readUsage(string $dataDir): array
+    {
+        $data = json_decode((string)@file_get_contents($dataDir . '/usage.json'), true);
+        return is_array($data) ? $data : [];
+    }
+
     /** "512M", "1.5G", "none", "unlimited" -> MB */
     public static function toMb(string $v): float
     {

@@ -47,6 +47,24 @@ final class Acl
         return array_values(array_unique($out));
     }
 
+    /** @return string[] every WHM reseller listed in /var/cpanel/resellers */
+    public static function resellerNames(): array
+    {
+        $file = Config::resellersFile();
+        if (!is_file($file)) {
+            return [];
+        }
+        $out = [];
+        foreach ((array)file($file, FILE_IGNORE_NEW_LINES) as $line) {
+            $pos = strpos((string)$line, ':');
+            $u   = $pos === false ? trim((string)$line) : substr((string)$line, 0, $pos);
+            if (Validate::isUsername($u)) {
+                $out[] = $u;
+            }
+        }
+        return $out;
+    }
+
     /** @return string[] privileges of a reseller, from /var/cpanel/resellers ("user:priv1,priv2") */
     public static function resellerPrivileges(string $user): array
     {

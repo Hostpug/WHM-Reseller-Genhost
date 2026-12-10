@@ -35,6 +35,8 @@ final class Store
                 'allowed_acls'  => [],
                 'deny_root_acl' => true,
                 'default_owner' => 'self',
+                'backup_retention_days'  => 7,
+                'backup_max_per_account' => 3,
             ],
         ];
     }

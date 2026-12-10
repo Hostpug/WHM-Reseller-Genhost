@@ -250,6 +250,90 @@ final class Hierarchy
         return array_values(array_unique($out));
     }
 
+    /**
+     * Would giving $owner $addCount more cPanel accounts and $addDisk MB more
+     * disk break a limit anywhere up its branch? Returns the reason, or null.
+     * $ignore leaves one account out of the current figures (an account being
+     * moved is not counted twice).
+     */
+    public function capacityError(string $owner, int $addCount, float $addDisk, ?string $ignore = null, int $addMasters = 0, int $addWhms = 0, float $addBw = 0.0): ?string
+    {
+        $chain = [];
+        if ($this->isManaged($owner)) {
+            $chain[] = $owner;
+        }
+        foreach ($this->ancestors($owner) as $a) {
+            if ($a !== 'root' && $this->isManaged($a)) {
+                $chain[] = $a;
+            }
+        }
+        foreach ($chain as $r) {
+            $l = (array)($this->record($r)['limits'] ?? []);
+            $u = $this->usage($r, $ignore);
+            if ($addMasters > 0 && isset($l['master_limit']) && $u['masters'] + $addMasters > (int)$l['master_limit']) {
+                return "$r has reached its Master reseller limit ({$l['master_limit']}).";
+            }
+            if ($addWhms > 0 && isset($l['whm_limit']) && $u['whms'] + $addWhms > (int)$l['whm_limit']) {
+                return "$r has reached its WHM reseller limit ({$l['whm_limit']}).";
+            }
+            if ($addCount > 0 && isset($l['cpanel_limit']) && $u['cpanel'] + $addCount > (int)$l['cpanel_limit']) {
+                return "$r has reached its cPanel account limit ({$l['cpanel_limit']}).";
+            }
+            if (($addCount > 0 || $addDisk > 0) && isset($l['disk_mb']) && empty($l['oversell_disk']) && $u['disk_mb'] + $addDisk > (float)$l['disk_mb']) {
+                return "$r has no disk space left in its limit (" . (int)$l['disk_mb'] . ' MB).';
+            }
+            if (($addCount > 0 || $addBw > 0) && isset($l['bw_mb']) && empty($l['oversell_bw']) && $u['bw_mb'] + $addBw >= (float)$l['bw_mb']) {
+                return "$r has used all of its bandwidth limit (" . (int)$l['bw_mb'] . ' MB) this month.';
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Would moving reseller $user (with its whole branch) under $newParent break
+     * a limit of $newParent or anyone above it? Returns the reason, or null.
+     */
+    public function branchFitError(string $user, string $newParent): ?string
+    {
+        $u   = $this->usage($user);
+        $t   = $this->tier($user);
+        $add = [
+            'masters' => $u['masters'] + ($t === 'master' ? 1 : 0),
+            'whms'    => $u['whms'] + ($t === 'whm' ? 1 : 0),
+            'cpanel'  => $u['cpanel'],
+            'disk_mb' => $u['disk_mb'],
+            'bw_mb'   => $u['bw_mb'],
+        ];
+        $chain = $this->isManaged($newParent) ? [$newParent] : [];
+        foreach ($this->ancestors($newParent) as $a) {
+            if ($a !== 'root' && $this->isManaged($a)) {
+                $chain[] = $a;
+            }
+        }
+        foreach ($chain as $a) {
+            $l   = (array)($this->record($a)['limits'] ?? []);
+            $cur = $this->usage($a);
+            if ($this->isDescendantOf($user, $a)) {
+                foreach ($add as $k => $v) {
+                    $cur[$k] -= $v; // already counted there
+                }
+            }
+            $checks = ['master_limit' => 'masters', 'whm_limit' => 'whms', 'cpanel_limit' => 'cpanel'];
+            foreach ($checks as $lk => $uk) {
+                if (isset($l[$lk]) && $cur[$uk] + $add[$uk] > (int)$l[$lk]) {
+                    return "$a does not have room: " . Hierarchy::LIMIT_LABELS[$lk] . " is {$l[$lk]}.";
+                }
+            }
+            if (isset($l['disk_mb']) && empty($l['oversell_disk']) && $cur['disk_mb'] + $add['disk_mb'] > (float)$l['disk_mb']) {
+                return "$a does not have enough disk space left in its limit.";
+            }
+            if (isset($l['bw_mb']) && empty($l['oversell_bw']) && $cur['bw_mb'] + $add['bw_mb'] > (float)$l['bw_mb']) {
+                return "$a does not have enough bandwidth left in its limit.";
+            }
+        }
+        return null;
+    }
+
     /** @return string[] accounts $actor could make into a reseller */
     public function promotableAccounts(string $actor, bool $isRoot): array
     {
